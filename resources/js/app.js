@@ -1854,8 +1854,10 @@ function initPasswordToggles() {
 }
 
 // The auth page renders both forms and switches between them client-side. The
-// register form is reachable by URL too (`/auth?mode=register`), which is what a
-// failed registration redirects back to.
+// register form is reachable by URL too (`/auth?mode=daftar`, or `?mode=register`
+// for older links), which is what a failed registration redirects back to. The
+// edge serves `/auth` as a static prerender, so parsing the query here (not in
+// the view) is what opens the register tab for `?mode=daftar` on the worker.
 function initAuthTabs() {
     const root = document.querySelector('[data-auth]');
 
@@ -1869,7 +1871,9 @@ function initAuthTabs() {
     const requestedMode = params.get('mode');
     const startsAsRegister =
         requestedMode === 'register' ||
+        requestedMode === 'daftar' ||
         window.location.hash === '#register' ||
+        window.location.hash === '#daftar' ||
         root.dataset.authInitial === 'register';
     let mode = startsAsRegister ? 'register' : 'login';
 
@@ -1896,7 +1900,7 @@ function initAuthTabs() {
             const url = new URL(window.location.href);
 
             if (mode === 'register') {
-                url.searchParams.set('mode', 'register');
+                url.searchParams.set('mode', 'daftar');
             } else {
                 url.searchParams.delete('mode');
             }
