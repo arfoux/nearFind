@@ -1,20 +1,21 @@
-// `POST /auth`: LoginController::store().
+// `POST /login`: LoginController::store().
 //
 // Not compiled: the constructor injects the app service App\Support\Seal\Sealer
 // and the body calls `Sealer::durationToMilliseconds()` + `cookie()`. The port
-// reproduces the flow against ctx.cache (rate limiter) and inline AES-256-GCM,
-// and mints exactly the cookie the guard port re-reads. Login is stateless:
-// the deployment credential from env is the only account, so no D1 lookup.
+// reproduces the flow against ctx.db (D1), ctx.cache (rate limiter) and inline
+// AES-256-GCM, and mints exactly the cookie the guard port re-reads.
 //
-// The credential comes from `env.NEARFIND_AUTH_EMAIL` and
+// The deployment credential comes from `env.NEARFIND_AUTH_EMAIL` and
 // `env.NEARFIND_AUTH_PASSWORD_HASH` (config('seal.auth.*')) because the config
-// dump strips credentials from dist. Unset means nobody can sign in.
+// dump strips credentials from dist. Registered accounts are read from the
+// `profiles` table, matching `RegisterController::store()`.
 
 import bcrypt from 'bcryptjs';
 import {
   COOKIE_NAME,
   clientIp,
   durationToMilliseconds,
+  findProfileByEmail,
   forgetCookie,
   keyringFromEnv,
   methodNotAllowed,
@@ -137,6 +138,12 @@ function injectFlash(ctx, html) {
   const status = session.get('status');
   const old = session.get('_old_input');
   const email = old && typeof old === 'object' && typeof old.email === 'string' ? old.email : '';
+  const name = old && typeof old === 'object' && typeof old.name === 'string' ? old.name : '';
+  const errorKeys = stored && typeof stored === 'object' ? Object.keys(stored) : [];
+  const registerMode =
+    (old && typeof old === 'object' && Object.prototype.hasOwnProperty.call(old, 'name')) ||
+    errorKeys.includes('name') ||
+    errorKeys.includes('password_confirmation');
 
   let out = html;
   const statusBanner =
@@ -154,14 +161,24 @@ function injectFlash(ctx, html) {
   if (statusBanner !== '' || errorBanner !== '') {
     out = out.replace(FLASH_MARKER, statusBanner + errorBanner);
   }
-
+  if (registerMode) {
+    // The static page ships on the login tab; a register POST that failed
+    // validation must come back with its own tab open.
+    out = out.replace('data-auth-initial="login"', 'data-auth-initial="register"');
+  }
   if (email !== '') {
     out = out.replace(
       /(name="email"[^>]*?value=")[^"]*(")/g,
       (match, open, close) => open + escapeHtml(email) + close
     );
   }
-  if ((statusBanner !== '' || errorBanner !== '' || email !== '') && typeof session.forget === 'function') {
+  if (name !== '') {
+    out = out.replace(
+      /(name="name"[^>]*?value=")[^"]*(")/g,
+      (match, open, close) => open + escapeHtml(name) + close
+    );
+  }
+  if ((statusBanner !== '' || errorBanner !== '' || email !== '' || name !== '' || registerMode) && typeof session.forget === 'function') {
     session.forget(['errors', '_old_input', 'status']);
   }
   return out;
@@ -217,12 +234,18 @@ export default async function handle(ctx, env) {
   // attempt counts, successful or not. A successful login clears the key.
   await hit(ctx, key, limit);
 
+  const profile = await findProfileByEmail(ctx.db, email);
   const configuredEmail = normalizeEmail(str(env && env.NEARFIND_AUTH_EMAIL));
   const configuredHash = str(env && env.NEARFIND_AUTH_PASSWORD_HASH);
-  const accountName = str(env && env.NEARFIND_AUTH_NAME) || 'nearFind';
+  const profileHash = profile ? str(profile.password_hash) : '';
 
-  // Stateless by design: the sealed deployment credential is the only account.
-  // No profile lookup, registration or verification gate on either side.
+  // PHP (LoginController::store): two ways in, one credential each.
+  //   - the deployment credential (`NEARFIND_AUTH_EMAIL` +
+  //     `NEARFIND_AUTH_PASSWORD_HASH`); the email is half of it, so a profile
+  //     row can never shadow it;
+  //   - a registered account row (`profiles`) with its own email + hash.
+  // A fully configured deployment binding wins for its own address: a profile
+  // row that registered that email is inert, never a fallback.
   const passwordMatches = async (hash) => {
     if (hash === '') return false;
     try {
@@ -232,9 +255,16 @@ export default async function handle(ctx, env) {
     }
   };
 
+  const isBootstrapAddress = configuredEmail !== '' && configuredHash !== '' && configuredEmail === email;
   let accepted = false;
-  if (configuredEmail !== '' && configuredHash !== '' && configuredEmail === email) {
-    accepted = await passwordMatches(configuredHash);
+  let accountName = str(env && env.NEARFIND_AUTH_NAME) || 'nearFind';
+  if (isBootstrapAddress) {
+    if (configuredHash !== '' && await passwordMatches(configuredHash)) {
+      accepted = true;
+    }
+  } else if (profileHash !== '' && await passwordMatches(profileHash)) {
+    accepted = true;
+    accountName = str(profile.name) || accountName;
   }
   if (!accepted) {
     return redirectBack(ctx, { email: 'Email atau kata sandi tidak cocok.' });

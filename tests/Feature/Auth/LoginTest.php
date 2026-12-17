@@ -42,23 +42,31 @@ class LoginTest extends TestCase
         ]);
     }
 
-    public function test_the_auth_page_renders_only_the_login_form_for_guests(): void
+    public function test_the_auth_page_renders_both_login_and_register_forms_for_guests(): void
     {
         $this->get(route('login'))
             ->assertOk()
-            ->assertSee('Masuk ke nearFind')
+            ->assertSee('Masuk atau daftar')
             ->assertSee('Email')
             ->assertSee('Kata sandi')
-            ->assertSee('data-auth-initial="login"', false)
-            ->assertDontSee('Ulangi kata sandi');
+            ->assertSee('Ulangi kata sandi')
+            ->assertSee('Daftar')
+            ->assertSee('data-auth-initial="login"', false);
     }
 
-    public function test_the_auth_page_stays_on_login_even_with_a_register_mode_query(): void
+    public function test_the_auth_page_opens_the_register_tab_with_a_daftar_mode_query(): void
     {
         $this->get(route('login', ['mode' => 'daftar']))
             ->assertOk()
-            ->assertSee('data-auth-initial="login"', false)
-            ->assertDontSee('Ulangi kata sandi');
+            ->assertSee('Ulangi kata sandi')
+            ->assertSee('data-auth-initial="register"', false);
+    }
+
+    public function test_the_auth_page_also_accepts_the_register_mode_alias(): void
+    {
+        $this->get(route('login', ['mode' => 'register']))
+            ->assertOk()
+            ->assertSee('data-auth-initial="register"', false);
     }
 
     public function test_the_auth_page_uses_the_flat_canvas_background(): void
@@ -154,18 +162,44 @@ class LoginTest extends TestCase
         $this->assertSame(0, Profile::count());
     }
 
-    public function test_a_profile_row_cannot_authenticate(): void
+    public function test_a_registered_profile_row_can_authenticate_with_its_password(): void
     {
         Profile::create([
             'email' => 'warga@profil.test',
-            'name' => 'Penyusup',
-            'username' => 'penyusup',
+            'name' => 'Warga Profil',
+            'username' => 'warga.profil',
+            'password_hash' => Hash::make(self::PASSWORD),
+        ]);
+
+        $response = $this->post(route('auth.login'), [
+            'email' => 'Warga@Profil.test',
+            'password' => self::PASSWORD,
+        ]);
+
+        $response->assertRedirect(route('home'));
+        $response->assertCookie(self::COOKIE);
+
+        $cookie = $response->getCookie(self::COOKIE, false);
+        $this->assertNotNull($cookie);
+
+        $this->withUnencryptedCookie(self::COOKIE, (string) $cookie->getValue())
+            ->get(route('home'))
+            ->assertOk()
+            ->assertSee('Warga Profil');
+    }
+
+    public function test_a_profile_row_cannot_authenticate_with_a_wrong_password(): void
+    {
+        Profile::create([
+            'email' => 'warga@profil.test',
+            'name' => 'Warga Profil',
+            'username' => 'warga.profil',
             'password_hash' => Hash::make(self::PASSWORD),
         ]);
 
         $response = $this->from(route('login'))->post(route('auth.login'), [
             'email' => 'warga@profil.test',
-            'password' => self::PASSWORD,
+            'password' => 'kata-sandi-salah',
         ]);
 
         $response->assertRedirect(route('login'));
