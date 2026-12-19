@@ -65,6 +65,41 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Wilayah layanan (geofence sederhana)
+    |--------------------------------------------------------------------------
+    |
+    | nearFind membatasi pengajuan dan dukungan berdasarkan wilayah pengguna.
+    | Wilayah diturunkan di server dari koordinat (bukan dari teks `area` yang
+    | bisa diketik bebas). Daftar ini adalah perkiraan kotak batas kota/kabupaten
+    | untuk layanan saat ini; urutan menentukan wilayah pertama yang cocok.
+    |
+    */
+
+    'regions' => [
+        [
+            'id' => 'kota-bandung',
+            'label' => 'Kota Bandung',
+            'bounds' => [
+                'south' => -6.99,
+                'west' => 107.57,
+                'north' => -6.82,
+                'east' => 107.76,
+            ],
+        ],
+        [
+            'id' => 'kota-cimahi',
+            'label' => 'Kota Cimahi',
+            'bounds' => [
+                'south' => -6.95,
+                'west' => 107.48,
+                'north' => -6.80,
+                'east' => 107.57,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Kategori kebutuhan
     |--------------------------------------------------------------------------
     |

@@ -11,6 +11,7 @@
 
 import bcrypt from 'bcryptjs';
 import { findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
+import { resolveRegion } from './_regions.mjs';
 
 const MESSAGES = {
   'title.required': 'Ceritakan kebutuhan yang ingin diajukan.',
@@ -109,6 +110,26 @@ async function usernameTaken(db, username) {
   }
 }
 
+/** Region ids the profile may contribute in: home region + recorded visits. */
+async function accessibleRegionIds(db, profile) {
+  const ids = [];
+  const home = str(profile && profile.region);
+  if (home !== '') ids.push(home);
+
+  try {
+    const result = await db.prepare('select region from profile_visits where profile_id = ? limit 50').bind(profile.id).all();
+    const rows = Array.isArray(result) ? result : result && Array.isArray(result.results) ? result.results : [];
+    for (const row of rows) {
+      const id = str(row.region);
+      if (id !== '' && !ids.includes(id)) ids.push(id);
+    }
+  } catch {
+    // Tabel kunjungan belum ada: wilayah rumah tetap menjadi dasar.
+  }
+
+  return ids;
+}
+
 export default async function handle(ctx, env) {
   const verb = String(ctx.method || '').toUpperCase();
   if (verb !== 'POST') {
@@ -148,6 +169,32 @@ export default async function handle(ctx, env) {
 
   if (!profile) return redirectBack(ctx, { title: 'Profil tidak dapat dibuat.' });
 
+  const latitude = Number.parseFloat(str(body.latitude));
+  const longitude = Number.parseFloat(str(body.longitude));
+  const region = resolveRegion(latitude, longitude, env);
+
+  if (!region) {
+    return redirectBack(ctx, {
+      region: 'Titik lokasi berada di luar wilayah layanan nearFind. Pilih titik di wilayah yang terdaftar.',
+    });
+  }
+
+  const accessible = await accessibleRegionIds(db, profile);
+  if (accessible.length === 0) {
+    return redirectBack(ctx, {
+      region: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
+    });
+  }
+
+  if (!accessible.includes(region.id)) {
+    return redirectBack(ctx, {
+      region:
+        'Titik kebutuhan berada di ' +
+        region.label +
+        ', di luar wilayahmu. Kamu hanya bisa mengajukan kebutuhan di wilayahmu sendiri.',
+    });
+  }
+
   const title = str(body.title).trim();
   const location = str(body.location).trim();
   const description = str(body.description).trim();
@@ -156,11 +203,11 @@ export default async function handle(ctx, env) {
 
   await db
     .prepare(
-      'insert into needs (profile_id, title, marker_label, category, location, description, area, latitude, longitude, supporters, opportunity, status, created_at, updated_at) ' +
-        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)'
+      'insert into needs (profile_id, title, marker_label, category, location, description, area, latitude, longitude, region, supporters, opportunity, status, created_at, updated_at) ' +
+        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)'
     )
     .bind(profile.id, title, title, str(body.category), location || null, description || null, area || null,
-      Number.parseFloat(str(body.latitude)), Number.parseFloat(str(body.longitude)), 'aktif', now, now)
+      latitude, longitude, region.id, 'aktif', now, now)
     .run();
 
   // Back to the map on the new pin, same as the compiled controller.

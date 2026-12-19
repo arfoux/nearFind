@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Location;
 use App\Models\Need;
+use App\Models\NeedSupport;
+use App\Models\Profile;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -17,6 +19,18 @@ class HomeController extends Controller
     public function __invoke(Request $request): View
     {
         $user = auth('seal')->user();
+
+        $supportedNeedIds = [];
+
+        if ($user !== null) {
+            $profile = Profile::where('email', $user->email)->first();
+
+            if ($profile !== null) {
+                foreach (NeedSupport::where('profile_id', $profile->id)->limit(200)->get() as $support) {
+                    $supportedNeedIds[(string) $support->need_id] = true;
+                }
+            }
+        }
 
         $rows = [];
 
@@ -35,6 +49,7 @@ class HomeController extends Controller
                 'description' => (string) ($need->description ?? ''),
                 'latitude' => $need->latitude !== null ? (float) $need->latitude : null,
                 'longitude' => $need->longitude !== null ? (float) $need->longitude : null,
+                'supported' => isset($supportedNeedIds[(string) $need->id]),
                 'opportunity' => (bool) $need->opportunity,
             ];
         }

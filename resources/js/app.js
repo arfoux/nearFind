@@ -762,6 +762,10 @@ function announce(message) {
     });
 }
 
+function csrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '';
+}
+
 // One trap for every dialog. Each sheet keeps its own Enter/Escape behaviour;
 // this only keeps Tab inside the open dialog and recovers focus that escaped.
 function trapFocus(container, event) {
@@ -1283,6 +1287,7 @@ function createPointPicker({
     summarySuffix,
     signal,
     notify,
+    onLocate = null,
 }) {
     let map = null;
     let syncing = false;
@@ -1411,6 +1416,7 @@ function createPointPicker({
 
                 if (areaInput) areaInput.value = '';
                 centerOn(coords.latitude, coords.longitude, { zoom: 17 });
+                onLocate?.(coords);
             },
             () => notify('Lokasi kamu tidak bisa dibaca. Geser peta saja.'),
             { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
@@ -2052,6 +2058,7 @@ function initNearFind(
         markers: new Map(),
         locationMarkers: new Map(),
         authenticated: Boolean(authenticated),
+        region: null,
     };
 
     const searchInput = document.getElementById('need-search');
@@ -2134,6 +2141,7 @@ function initNearFind(
     let locationSearchSeq = 0;
     let resizeObserver = null;
     let disposed = false;
+    let regionPromise = null;
     let topAreaResults = [];
     let topAreaQuery = '';
     let areaPreview = null;
@@ -2599,6 +2607,11 @@ function initNearFind(
         }, listenerOptions);
 
         needCardElement.addEventListener('click', (event) => {
+            if (event.target.closest('[data-support-button]')) {
+                supportNeed(state.selectedId);
+                return;
+            }
+
             if (event.target.closest('[data-share-button]')) {
                 shareNeed(state.selectedId);
                 return;
@@ -2890,6 +2903,10 @@ function initNearFind(
         submitSheet.classList.remove('hidden');
         submitSheet.classList.add('flex');
 
+        if (state.authenticated) {
+            void ensureRegion();
+        }
+
         requestAnimationFrame(() => {
             submitSheet.querySelector('#need-title')?.focus({ preventScroll: true });
         });
@@ -2976,6 +2993,9 @@ function initNearFind(
         summarySuffix: 'pin tepat di lokasi kebutuhan',
         signal: controller.signal,
         notify: showToast,
+        onLocate: (coords) => {
+            void recordRegion(coords.latitude, coords.longitude);
+        },
     });
     needPicker.bind();
 
@@ -3000,6 +3020,9 @@ function initNearFind(
         summarySuffix: 'titik lokasi yang akan disimpan',
         signal: controller.signal,
         notify: showToast,
+        onLocate: (coords) => {
+            void recordRegion(coords.latitude, coords.longitude);
+        },
     });
     locationPicker.bind();
 
@@ -4528,9 +4551,19 @@ function initNearFind(
                 </div>
 
                 <div class="mt-2.5 flex gap-2">
-                    <button type="button" data-share-button class="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-50 px-4 text-[12px] font-semibold text-brand-200 transition hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25" aria-label="Bagikan ${escapeHtml(need.title)}">
+                    <button
+                        type="button"
+                        data-support-button
+                        ${need.supported ? 'disabled' : ''}
+                        class="inline-flex h-11 flex-[1.35] items-center justify-center gap-2 rounded-xl bg-brand-700 px-3 text-[12px] font-semibold text-white shadow-[0_12px_24px_-16px_rgba(0,0,0,0.8)] transition hover:bg-brand-800 disabled:cursor-default disabled:bg-brand-50 disabled:text-brand-200 disabled:shadow-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
+                    >
+                        ${icon('heart', 'size-4 shrink-0')}
+                        <span data-support-label>${need.supported ? 'Sudah kamu dukung' : 'Saya juga butuh'}</span>
+                    </button>
+
+                    <button type="button" data-share-button class="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-50 px-3 text-[11.5px] font-semibold text-brand-200 transition hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25" aria-label="Bagikan ${escapeHtml(need.title)}">
                         ${icon('share', 'size-4 shrink-0')}
-                        Bagikan kebutuhan ini
+                        Bagikan
                     </button>
                 </div>
             </article>
@@ -4688,6 +4721,146 @@ function initNearFind(
         }
     }
 
+    async function recordRegion(latitude, longitude) {
+        if (!state.authenticated || disposed) {
+            return null;
+        }
+
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+            return null;
+        }
+
+        try {
+            const response = await fetch('/region', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ latitude, longitude }),
+            });
+            const data = await response.json().catch(() => null);
+
+            if (!response.ok) {
+                return null;
+            }
+
+            if (data?.region) {
+                state.region = data.region;
+            }
+
+            return data;
+        } catch {
+            return null;
+        }
+    }
+
+    function ensureRegion() {
+        if (!state.authenticated || disposed) {
+            return Promise.resolve(null);
+        }
+
+        if (state.region) {
+            return Promise.resolve(state.region);
+        }
+
+        if (regionPromise) {
+            return regionPromise;
+        }
+
+        if (!('geolocation' in navigator)) {
+            return Promise.resolve(null);
+        }
+
+        regionPromise = new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+                async ({ coords }) => {
+                    const data = await recordRegion(coords.latitude, coords.longitude);
+                    resolve(data?.region ?? null);
+                },
+                () => resolve(null),
+                { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+            );
+        }).finally(() => {
+            regionPromise = null;
+        });
+
+        return regionPromise;
+    }
+
+    async function supportNeed(needId) {
+        const button = needCardElement.querySelector('[data-support-button]');
+
+        if (!requireLogin('support', button)) {
+            return;
+        }
+
+        const need = state.needs.find((item) => item.id === needId);
+
+        if (!need || !button || button.disabled) {
+            return;
+        }
+
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+
+        const label = button.querySelector('[data-support-label]');
+        if (label) {
+            label.textContent = 'Menyimpan...';
+        }
+
+        if (!state.region) {
+            await ensureRegion();
+        }
+
+        try {
+            const response = await fetch(`/needs/${encodeURIComponent(need.id)}/support`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: '{}',
+            });
+            const data = await response.json().catch(() => null);
+
+            if (!response.ok) {
+                const message = data?.message || 'Dukungan belum bisa ditambahkan. Coba lagi.';
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+                if (label) {
+                    label.textContent = 'Saya juga butuh';
+                }
+                showToast(message);
+                announce(message);
+                return;
+            }
+
+            need.supporters = Number(data?.supporters) || need.supporters;
+            need.supported = true;
+            renderCard({ preserveScroll: true });
+            refreshMarker(need);
+            applyMarkerDeclutter();
+
+            const message = data?.message || 'Dukunganmu tercatat.';
+            showToast(message);
+            announce(message);
+        } catch {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            if (label) {
+                label.textContent = 'Saya juga butuh';
+            }
+            showToast('Dukungan belum bisa ditambahkan. Periksa koneksi lalu coba lagi.');
+        }
+    }
+
     function locateUser({ silent = false } = {}) {
         if (disposed || !map) {
             return;
@@ -4742,6 +4915,18 @@ function initNearFind(
                 if (!silent) {
                     showToast('Lokasi kamu ditemukan.');
                 }
+
+                recordRegion(coords.latitude, coords.longitude).then((result) => {
+                    if (disposed || silent) {
+                        return;
+                    }
+
+                    if (result?.region) {
+                        showToast(`Lokasi kamu ditemukan. Wilayah: ${result.region.label}.`);
+                    } else if (result?.message) {
+                        showToast(result.message);
+                    }
+                });
 
                 button?.removeAttribute('aria-busy');
                 button?.classList.remove('opacity-60');

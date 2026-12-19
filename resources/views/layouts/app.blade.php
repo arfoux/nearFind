@@ -34,6 +34,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#F7F5F1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     {{-- Pre-paint theme: no external script, no flash of the wrong palette. --}}
     {{-- R-31: light is the calm first-visit default for a civic map; a stored nf-theme choice always wins. --}}
     <script>
