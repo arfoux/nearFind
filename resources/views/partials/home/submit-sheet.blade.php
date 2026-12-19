@@ -190,6 +190,10 @@
                 @error('area')
                     <p class="mt-1 text-[10px] font-medium text-danger">{{ $message }}</p>
                 @enderror
+
+                @error('region')
+                    <p class="mt-1 text-[10px] font-medium text-danger" role="alert">{{ $message }}</p>
+                @enderror
             </div>
 
             <div>
@@ -238,7 +242,7 @@
                 @include('partials.icon', ['name' => 'info', 'class' => 'mt-0.5 size-4 shrink-0 text-brand-300'])
 
                 <p class="text-[10.5px] leading-relaxed text-muted">
-                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu.
+                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu. Titik lokasi harus berada di wilayahmu atau wilayah yang sedang kamu kunjungi.
                 </p>
             </div>
 
