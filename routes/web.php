@@ -7,6 +7,7 @@ use App\Http\Controllers\HomeController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\NeedController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\RegionController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -28,6 +29,17 @@ Route::get('/profile', ProfileController::class)
 Route::post('/needs', [NeedController::class, 'store'])
     ->middleware('auth:seal')
     ->name('needs.store');
+
+// Mencatat wilayah pengguna dari koordinat GPS browser. Wilayah pertama
+// menjadi wilayah rumah; setiap kunjungan masuk riwayat untuk syarat dukungan.
+Route::post('/region', [RegionController::class, 'store'])
+    ->middleware('auth:seal')
+    ->name('region.store');
+
+// "Saya juga butuh": dukungan hanya diterima dari wilayah yang sama.
+Route::post('/needs/{id}/support', [NeedController::class, 'support'])
+    ->middleware('auth:seal')
+    ->name('needs.support');
 
 // Withdrawing one of your own submissions.
 Route::delete('/needs/{id}', [NeedController::class, 'destroy'])
@@ -60,4 +72,6 @@ Route::post('/edge/login', [LoginController::class, 'store'])->name('edge.login'
 Route::post('/edge/register', [RegisterController::class, 'store'])->name('edge.register');
 Route::post('/edge/logout', [LoginController::class, 'destroy'])->middleware('auth:seal')->name('edge.logout');
 Route::post('/edge/needs', [NeedController::class, 'store'])->middleware('auth:seal')->name('edge.needs.store');
+Route::post('/edge/needs/{id}/support', [NeedController::class, 'support'])->middleware('auth:seal')->name('edge.needs.support');
 Route::post('/edge/locations', [LocationController::class, 'store'])->middleware('auth:seal')->name('edge.locations.store');
+Route::post('/edge/region', [RegionController::class, 'store'])->middleware('auth:seal')->name('edge.region.store');
