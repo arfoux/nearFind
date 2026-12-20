@@ -1293,6 +1293,8 @@ function createPointPicker({
     let syncing = false;
     let areaTimer = null;
     let areaRequest = 0;
+    let areaAbort = null;
+    let areaDirty = false;
     let disposed = false;
     let tileLayer = null;
     let tileUrl = '';
@@ -1312,47 +1314,76 @@ function createPointPicker({
     }
 
     // Real reverse geocoding, bounded and debounced: a nudged pin must not fire
-    // a request per pixel, and a failed lookup leaves the field editable.
+    // a request per pixel, and a failed lookup leaves the field editable. Manual
+    // typing marks the field dirty so the next pan cannot overwrite it.
+    function cancelAreaFetch() {
+        window.clearTimeout(areaTimer);
+        areaTimer = null;
+        areaRequest += 1;
+        areaAbort?.abort();
+        areaAbort = null;
+        busy?.classList.add('hidden');
+        busy?.classList.remove('flex');
+    }
+
     function fetchArea(lat, lng) {
-        if (!areaInput || areaInput.value.trim() !== '') {
+        if (!areaInput || areaDirty) {
             return;
         }
 
-        window.clearTimeout(areaTimer);
+        cancelAreaFetch();
+
         areaTimer = window.setTimeout(async () => {
-            if (disposed || signal?.aborted) {
+            areaTimer = null;
+
+            if (disposed || signal?.aborted || areaDirty) {
                 return;
             }
 
             const request = ++areaRequest;
+            const abort = new AbortController();
+            const abortFromPage = () => abort.abort();
+            areaAbort = abort;
+            signal?.addEventListener('abort', abortFromPage, { once: true });
             busy?.classList.remove('hidden');
             busy?.classList.add('flex');
 
             try {
                 const response = await fetch(
                     `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&lat=${lat}&lon=${lng}`,
-                    { headers: { Accept: 'application/json' }, signal },
+                    { headers: { Accept: 'application/json' }, signal: abort.signal },
                 );
 
-                if (!response.ok || request !== areaRequest || disposed) {
+                if (!response.ok || request !== areaRequest || disposed || areaDirty) {
                     return;
                 }
 
                 const data = await response.json();
 
-                if (areaInput && areaInput.value.trim() === '') {
-                    const area = areaFromAddress(data?.address ?? {});
-                    if (area) areaInput.value = area;
+                if (request !== areaRequest || disposed || areaDirty) {
+                    return;
                 }
+
+                const area = areaFromAddress(data?.address ?? {});
+                if (area) areaInput.value = area;
             } catch {
-                // Offline or rate limited: the visitor can still type the area.
+                // Offline, aborted, or rate limited: the visitor can still type the area.
             } finally {
+                signal?.removeEventListener('abort', abortFromPage);
+                if (areaAbort === abort) areaAbort = null;
+
                 if (request === areaRequest) {
                     busy?.classList.add('hidden');
                     busy?.classList.remove('flex');
                 }
             }
         }, 420);
+    }
+
+    // Clear the manual-edit lock so the next reverse geocode may refill the area.
+    function resetArea() {
+        areaDirty = false;
+        cancelAreaFetch();
     }
 
     function centerOn(lat, lng, { zoom } = {}) {
@@ -1414,6 +1445,8 @@ function createPointPicker({
                     return;
                 }
 
+                areaDirty = false;
+                cancelAreaFetch();
                 if (areaInput) areaInput.value = '';
                 centerOn(coords.latitude, coords.longitude, { zoom: 17 });
                 onLocate?.(coords);
@@ -1469,6 +1502,11 @@ function createPointPicker({
         });
 
         root?.querySelector(attributeSelector(locateAttr))?.addEventListener('click', locate);
+
+        areaInput?.addEventListener('input', () => {
+            areaDirty = true;
+            cancelAreaFetch();
+        });
     }
 
     function setStyle(url) {
@@ -1484,7 +1522,7 @@ function createPointPicker({
 
     function destroy() {
         disposed = true;
-        window.clearTimeout(areaTimer);
+        cancelAreaFetch();
 
         if (map) {
             try {
@@ -1497,7 +1535,7 @@ function createPointPicker({
         }
     }
 
-    return { ensure, bind, centerOn, setStyle, destroy };
+    return { ensure, bind, centerOn, resetArea, cancelArea: cancelAreaFetch, setStyle, destroy };
 }
 
 const DEFAULT_MAP_STYLE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -2927,6 +2965,7 @@ function initNearFind(
 
         submitSheet.classList.add('hidden');
         submitSheet.classList.remove('flex');
+        needPicker.cancelArea();
 
         if (submitReturnFocus instanceof HTMLElement) {
             submitReturnFocus.focus({ preventScroll: true });
@@ -4187,6 +4226,7 @@ function initNearFind(
 
         locationSheet.classList.add('hidden');
         locationSheet.classList.remove('flex');
+        locationPicker.cancelArea();
         window.clearTimeout(locationSearchTimer);
         locationSearchController?.abort();
         resetPlaceResults(locationResults);
@@ -4199,6 +4239,8 @@ function initNearFind(
     }
 
     function prefillLocationForm(place) {
+        locationPicker.resetArea();
+
         const set = (input, value) => {
             if (input) {
                 input.value = value ?? '';
