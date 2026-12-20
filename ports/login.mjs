@@ -273,10 +273,6 @@ export default async function handle(ctx, env) {
 
   const session = ctx.session;
   if (session && typeof session.regenerate === 'function') await session.regenerate();
-  if (session && typeof session.put === 'function') {
-    session.put('seal_email', email);
-    session.put('seal_name', accountName);
-  }
 
   const ttlMs =
     durationToMilliseconds(remember ? str(env && env.SEAL_REMEMBER_TTL) || '30d' : str(env && env.SEAL_SESSION_TTL) || '12h') ||

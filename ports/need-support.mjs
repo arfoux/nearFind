@@ -3,7 +3,7 @@
 // diterima bila wilayah kebutuhan termasuk wilayah rumah atau riwayat
 // kunjungan pengguna. Dukungan berulang idempoten.
 
-import { findProfileByEmail, normalizeEmail, sqlTimestamp, str } from './_lib.mjs';
+import { authenticatedEmail, findProfileByEmail, sqlTimestamp, str } from './_lib.mjs';
 import { regionById, resolveRegion } from './_regions.mjs';
 
 function jsonResponse(status, payload) {
@@ -58,7 +58,7 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  const email = normalizeEmail(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
+  const email = await authenticatedEmail(ctx);
   if (email === '') return jsonResponse(401, { message: 'Masuk dulu untuk menambahkan dukunganmu pada kebutuhan ini.' });
 
   const db = ctx.db;

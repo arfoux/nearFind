@@ -6,7 +6,7 @@
 // `$request->validate()` call shape; the port reproduces the same rules,
 // messages, and write.
 
-import { findProfileByEmail, normalizeEmail, redirect, redirectBack, usernameTaken } from './_lib.mjs';
+import { authenticatedEmail, findProfileByEmail, redirect, redirectBack, usernameTaken } from './_lib.mjs';
 
 const MESSAGES = {
   'name.required': 'Nama lengkap wajib diisi.',
@@ -22,16 +22,9 @@ const MESSAGES = {
   'avatar.max': 'Ukuran foto profil maksimal 2 MB.',
 };
 
-/** The session email the login port stored; `resolveProfile()` needs it. */
-export function sessionEmail(ctx) {
-  const session = ctx.session;
-  if (!session || typeof session.get !== 'function') return '';
-  return normalizeEmail(session.get('seal_email'));
-}
-
-/** The Profile row for the signed-in session, or null when there is none. */
+/** The Profile row for the signed-in guard user, or null when there is none. */
 export async function profileForSession(ctx) {
-  const email = sessionEmail(ctx);
+  const email = await authenticatedEmail(ctx);
   if (email === '') return null;
   return findProfileByEmail(ctx.db, email);
 }

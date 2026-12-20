@@ -3,7 +3,7 @@
 // wilayah pertama menjadi wilayah rumah (`profiles.region`) dan setiap wilayah
 // yang terdeteksi dicatat di `profile_visits` untuk riwayat kunjungan.
 
-import { findProfileByEmail, input, normalizeEmail, sqlTimestamp, str, usernameTaken } from './_lib.mjs';
+import { authenticatedUser, findProfileByEmail, input, normalizeEmail, sqlTimestamp, str, usernameTaken } from './_lib.mjs';
 import { resolveRegion } from './_regions.mjs';
 
 const MESSAGES = {
@@ -63,8 +63,9 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  const email = normalizeEmail(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
-  if (email === '') return jsonResponse(401, { message: 'Masuk untuk mencatat wilayahmu.' });
+  const user = await authenticatedUser(ctx);
+  if (!user) return jsonResponse(401, { message: 'Masuk untuk mencatat wilayahmu.' });
+  const email = user.email;
 
   const body = input(ctx);
   const checked = validate(body);
@@ -77,7 +78,7 @@ export default async function handle(ctx, env) {
 
   let profile = await findProfileByEmail(db, email);
   if (!profile) {
-    const name = str(ctx.session.get('seal_name')) || 'Warga nearFind';
+    const name = str(user.name) || 'Warga nearFind';
     const username = await uniqueUsername(db, email);
     const now = sqlTimestamp();
 

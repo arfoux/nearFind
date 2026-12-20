@@ -7,10 +7,10 @@
 // `POST /needs`; both paths are validated with the same rules.
 //
 // The row is the first thing an unauthenticated visitor must not create: with
-// no session the port answers 302 to /auth and writes nothing.
+// no signed-in warga the port answers 302 to /auth and writes nothing.
 
 import bcrypt from 'bcryptjs';
-import { findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
+import { authenticatedUser, findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
 import { resolveRegion } from './_regions.mjs';
 
 const MESSAGES = {
@@ -136,9 +136,10 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  // No session: the browser goes to the sign-in page and nothing is written.
-  const email = str(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
-  if (email === '') return redirect('/auth');
+  // No signed-in warga: the browser goes to the sign-in page and nothing is written.
+  const user = await authenticatedUser(ctx);
+  if (!user) return redirect('/auth');
+  const email = user.email;
 
   const body = input(ctx);
   const errors = validate(body, env);
@@ -149,7 +150,7 @@ export default async function handle(ctx, env) {
 
   let profile = await findProfileByEmail(db, email);
   if (!profile) {
-    const name = str(ctx.session.get('seal_name')) || 'Warga nearFind';
+    const name = str(user.name) || 'Warga nearFind';
     const username = await uniqueUsername(db, email);
     // Only the sealed deployment credential signs in, so a lazy row keeps an
     // unusable hash (`!` never verifies); it exists to own the need, not login.

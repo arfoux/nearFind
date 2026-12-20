@@ -261,6 +261,48 @@ export function normalizeEmail(value) {
   return str(value).trim().toLowerCase();
 }
 
+/**
+ * The authenticated warga from the `seal` guard port, or null.
+ *
+ * Every guarded route port runs behind `auth:seal`. The guard port unseals the
+ * `nearfind_seal` cookie and answers `{ email, name }`; the session does not
+ * carry those fields (PHP's SealGuard is stateless too), so a port must read
+ * the guard rather than `session('seal_email')`.
+ */
+export async function authenticatedUser(ctx) {
+  try {
+    const auth = ctx && ctx.auth;
+    if (auth && typeof auth.guard === 'function') {
+      const guard = auth.guard('seal');
+      if (guard && typeof guard.user === 'function') {
+        const user = await guard.user();
+        const email = normalizeEmail(user && user.email);
+        if (email !== '') {
+          return { email, name: str(user.name) || 'Warga nearFind' };
+        }
+      }
+    }
+
+    if (ctx && typeof ctx.user === 'function') {
+      const user = await ctx.user();
+      const email = normalizeEmail(user && user.email);
+      if (email !== '') {
+        return { email, name: str(user.name) || 'Warga nearFind' };
+      }
+    }
+  } catch {
+    // Fail closed: an auth error leaves the caller unauthenticated.
+  }
+
+  return null;
+}
+
+/** Convenience for ports that only need the authenticated email. */
+export async function authenticatedEmail(ctx) {
+  const user = await authenticatedUser(ctx);
+  return user ? user.email : '';
+}
+
 /** `Str::lower($email.'|'.$ip)` — the rate-limiter key. */
 export function throttleKey(email, ip) {
   return normalizeEmail(email) + '|' + str(ip);
