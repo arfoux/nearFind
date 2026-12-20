@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\Need;
 use App\Models\Profile;
+use App\Models\ProfileVisit;
+use App\Models\Region;
 use App\Support\Seal\Sealer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
@@ -37,6 +39,9 @@ class NeedSubmissionTest extends TestCase
             'seal.auth.name' => self::NAME,
             'seal.auth.password_hash' => Hash::make('nearfind'),
         ]);
+
+        $this->fakeNominatim();
+        $this->seedTestRegions();
     }
 
     public function test_authenticated_home_renders_the_submission_form_without_the_login_gate(): void
@@ -63,6 +68,14 @@ class NeedSubmissionTest extends TestCase
 
     public function test_a_warga_can_submit_a_need_and_it_lands_in_the_database(): void
     {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.895',
+                'longitude' => '107.595',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-bandung');
+
         $response = $this->asWarga()->post(route('needs.store'), [
             'title' => 'Jasa servis kipas angin',
             'category' => 'repair',
@@ -90,6 +103,7 @@ class NeedSubmissionTest extends TestCase
             'area' => 'Sukajadi, Bandung',
             'latitude' => -6.8912,
             'longitude' => 107.5931,
+            'region' => 'kota-bandung',
             'status' => 'aktif',
         ]);
 
@@ -107,6 +121,7 @@ class NeedSubmissionTest extends TestCase
             'email' => self::EMAIL,
             'name' => self::NAME,
             'username' => 'warga_uji',
+            'region' => 'kota-bandung',
         ]);
 
         $this->asWarga()
@@ -122,7 +137,302 @@ class NeedSubmissionTest extends TestCase
 
         $this->assertNotNull($need);
         $this->assertSame($profile->id, $need->profile_id);
+        $this->assertSame('kota-bandung', $need->region);
         $this->assertDatabaseCount('profiles', 1);
+    }
+
+    public function test_a_warga_cannot_submit_a_need_outside_their_region(): void
+    {
+        Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-bandung',
+        ]);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di kota lain',
+                'category' => 'repair',
+                'latitude' => '-6.8722',
+                'longitude' => '107.5425',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertDatabaseCount('needs', 0);
+    }
+
+    public function test_a_recorded_visit_does_not_grant_submission_access_to_that_region(): void
+    {
+        $profile = Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-bandung',
+        ]);
+
+        ProfileVisit::create([
+            'profile_id' => $profile->id,
+            'region' => 'kota-cimahi',
+        ]);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan selama berkunjung',
+                'category' => 'repair',
+                'latitude' => '-6.8722',
+                'longitude' => '107.5425',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertStringContainsString('Kota Bandung', (string) session('errors')->getBag('default')->first('region'));
+        $this->assertDatabaseCount('needs', 0);
+        $this->assertSame('kota-bandung', $profile->fresh()->region);
+    }
+
+    public function test_a_warga_can_submit_anywhere_inside_their_kota_boundary(): void
+    {
+        $profile = Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-bandung',
+        ]);
+
+        $this->asWarga()
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di ujung kota',
+                'category' => 'repair',
+                'latitude' => '-6.95',
+                'longitude' => '107.70',
+            ])
+            ->assertRedirect();
+
+        $this->assertDatabaseHas('needs', [
+            'profile_id' => $profile->id,
+            'title' => 'Kebutuhan di ujung kota',
+            'region' => 'kota-bandung',
+        ]);
+    }
+
+    public function test_a_warga_in_semarang_can_submit_a_need_in_kota_semarang(): void
+    {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.9904',
+                'longitude' => '110.4229',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-semarang');
+
+        $this->asWarga()
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di Semarang',
+                'category' => 'repair',
+                'latitude' => '-7.005',
+                'longitude' => '110.438',
+            ])
+            ->assertRedirect();
+
+        $this->assertDatabaseHas('needs', [
+            'title' => 'Kebutuhan di Semarang',
+            'region' => 'kota-semarang',
+        ]);
+        $this->assertSame('kota-semarang', Profile::where('email', self::EMAIL)->firstOrFail()->region);
+    }
+
+    public function test_a_warga_who_moved_from_semarang_to_tegal_can_only_submit_in_tegal(): void
+    {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.9904',
+                'longitude' => '110.4229',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-semarang');
+
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.8694',
+                'longitude' => '109.1402',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-tegal');
+
+        $tegal = $this->asWarga()
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di Tegal',
+                'category' => 'repair',
+                'latitude' => '-6.8694',
+                'longitude' => '109.1402',
+            ]);
+
+        $tegalNeed = Need::where('title', 'Kebutuhan di Tegal')->firstOrFail();
+        $tegal->assertRedirect(route('home', ['need' => $tegalNeed->id]));
+        $this->assertSame('kota-tegal', $tegalNeed->region);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan lama di Semarang',
+                'category' => 'repair',
+                'latitude' => '-6.9904',
+                'longitude' => '110.4229',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertStringContainsString('Kota Tegal', (string) session('errors')->getBag('default')->first('region'));
+        $this->assertDatabaseMissing('needs', ['title' => 'Kebutuhan lama di Semarang']);
+        $this->assertSame(1, Need::count());
+        $this->assertSame('kota-tegal', Profile::where('email', self::EMAIL)->firstOrFail()->region);
+    }
+
+    public function test_a_warga_in_cimahi_can_submit_in_kota_cimahi_and_not_in_bandung(): void
+    {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.8722',
+                'longitude' => '107.5425',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-cimahi');
+
+        $this->asWarga()
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di Cimahi',
+                'category' => 'repair',
+                'latitude' => '-6.8722',
+                'longitude' => '107.5425',
+            ])
+            ->assertRedirect();
+
+        $this->assertDatabaseHas('needs', [
+            'title' => 'Kebutuhan di Cimahi',
+            'region' => 'kota-cimahi',
+        ]);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di Bandung',
+                'category' => 'repair',
+                'latitude' => '-6.8905',
+                'longitude' => '107.5944',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertDatabaseMissing('needs', ['title' => 'Kebutuhan di Bandung']);
+        $this->assertSame(1, Need::count());
+    }
+
+    public function test_a_warga_in_jakarta_can_submit_a_need_in_jakarta_selatan(): void
+    {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.2088',
+                'longitude' => '106.8456',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'jakarta-selatan')
+            ->assertJsonPath('region.label', 'Jakarta Selatan');
+
+        $this->asWarga()
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan di Jakarta Selatan',
+                'category' => 'repair',
+                'latitude' => '-6.2088',
+                'longitude' => '106.8456',
+            ])
+            ->assertRedirect();
+
+        $this->assertDatabaseHas('needs', [
+            'title' => 'Kebutuhan di Jakarta Selatan',
+            'region' => 'jakarta-selatan',
+        ]);
+        $this->assertSame('jakarta-selatan', Profile::where('email', self::EMAIL)->firstOrFail()->region);
+    }
+
+    public function test_a_lookup_failure_during_submission_returns_a_safe_region_error(): void
+    {
+        $profile = Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-bandung',
+        ]);
+
+        Region::where('id', 'kota-bandung')->update(['boundary' => null]);
+
+        $this->nominatimUnavailable = true;
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan saat layanan wilayah padam',
+                'category' => 'repair',
+                'latitude' => '-6.89',
+                'longitude' => '107.59',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertSame(
+            'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.',
+            session('errors')->getBag('default')->first('region'),
+        );
+        $this->assertDatabaseCount('needs', 0);
+        $this->assertSame('kota-bandung', $profile->fresh()->region);
+    }
+
+    public function test_a_warga_without_a_detected_region_cannot_submit_a_need(): void
+    {
+        Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+        ]);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan tanpa wilayah',
+                'category' => 'repair',
+                'latitude' => '-6.89',
+                'longitude' => '107.59',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertDatabaseCount('needs', 0);
+    }
+
+    public function test_a_need_outside_the_service_area_is_rejected_even_for_a_local_warga(): void
+    {
+        Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-bandung',
+        ]);
+
+        $this->asWarga()
+            ->from(route('home'))
+            ->post(route('needs.store'), [
+                'title' => 'Kebutuhan luar jangkauan layanan',
+                'category' => 'repair',
+                'latitude' => '-6.2088',
+                'longitude' => '106.8456',
+            ])
+            ->assertRedirect(route('home'))
+            ->assertSessionHasErrors('region');
+
+        $this->assertDatabaseCount('needs', 0);
     }
 
     public function test_the_category_must_be_one_of_the_configured_ones(): void
@@ -159,7 +469,7 @@ class NeedSubmissionTest extends TestCase
 
     private function asWarga(): static
     {
-        return $this->withUnencryptedCookie(self::COOKIE, $this->validToken());
+        return $this->withCredentials()->withUnencryptedCookie(self::COOKIE, $this->validToken());
     }
 
     private function validToken(): string

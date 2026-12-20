@@ -65,6 +65,67 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Wilayah administratif kota/kabupaten
+    |--------------------------------------------------------------------------
+    |
+    | Batas kontribusi ditentukan oleh kota/kabupaten administratif dari GPS
+    | pengguna (reverse geocoding + point-in-polygon batas wilayah), bukan oleh
+    | daftar wilayah layanan global. Entri di bawah adalah wilayah bawaan yang
+    | dipakai data dummy Bandung/Cimahi dan sebagai baris awal tabel `regions`.
+    | Wilayah lain (Jakarta, Semarang, Tegal, dst.) ditemukan otomatis saat
+    | pengguna mengizinkan lokasinya.
+    |
+    */
+
+    'regions' => [
+        [
+            'id' => 'kota-bandung',
+            'label' => 'Kota Bandung',
+            'osm_type' => 'relation',
+            'osm_id' => '13290062',
+            'bounds' => [
+                'south' => -6.99,
+                'west' => 107.57,
+                'north' => -6.82,
+                'east' => 107.76,
+            ],
+        ],
+        [
+            'id' => 'kota-cimahi',
+            'label' => 'Kota Cimahi',
+            'osm_type' => 'relation',
+            'osm_id' => '14935961',
+            'bounds' => [
+                'south' => -6.95,
+                'west' => 107.48,
+                'north' => -6.80,
+                'east' => 107.57,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Geocoder wilayah administratif (OpenStreetMap/Nominatim)
+    |--------------------------------------------------------------------------
+    |
+    | Reverse geocoding dengan zoom=8 mengembalikan batas kota/kabupaten
+    | (place_rank 12 di Indonesia). Lookup dipakai untuk mengambil GeoJSON batas
+    | wilayah yang kemudian disimpan di tabel `regions` dan diperiksa dengan
+    | point-in-polygon di backend.
+    |
+    */
+
+    'region_geocoder' => [
+        'reverse_endpoint' => env('NEARFIND_NOMINATIM_REVERSE_ENDPOINT', 'https://nominatim.openstreetmap.org/reverse'),
+        'lookup_endpoint' => env('NEARFIND_NOMINATIM_LOOKUP_ENDPOINT', 'https://nominatim.openstreetmap.org/lookup'),
+        'timeout_ms' => (int) env('NEARFIND_REGION_LOOKUP_TIMEOUT_MS', 8000),
+        'user_agent' => env('NEARFIND_NOMINATIM_USER_AGENT', 'nearFind/1.0 (+https://nf.nietzsc.de)'),
+        'zoom' => 8,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Kategori kebutuhan
     |--------------------------------------------------------------------------
     |

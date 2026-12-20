@@ -3,7 +3,7 @@
 // route needs the seal session, so the worker answers it from here. PHP keeps
 // the same behaviour on `/locations`; both paths share the JSON row shape.
 
-import { input, normalizeEmail, redirect, redirectBack, sqlTimestamp, str } from './_lib.mjs';
+import { authenticatedEmail, input, redirect, redirectBack, sqlTimestamp, str } from './_lib.mjs';
 
 const DEDUP_RADIUS_METERS = 100;
 
@@ -151,8 +151,7 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  const session = ctx.session;
-  const email = normalizeEmail(session && typeof session.get === 'function' ? session.get('seal_email') : '');
+  const email = await authenticatedEmail(ctx);
   if (email === '') {
     return wantsJson(ctx)
       ? jsonResponse(401, { message: 'Masuk untuk menyimpan tempat.' })

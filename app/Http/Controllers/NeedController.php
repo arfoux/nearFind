@@ -4,8 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\Need\StoreNeedRequest;
 use App\Models\Need;
+use App\Models\NeedSupport;
 use App\Models\Profile;
+use App\Support\Regions\RegionDirectory;
+use App\Support\Regions\RegionLookupException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -116,37 +121,42 @@ class NeedController extends Controller
         }
 
         $user = $request->user();
+        $profile = $this->profileFor((string) $user->email, (string) $user->name);
+        $directory = app(RegionDirectory::class);
 
-        $profile = Profile::where('email', $user->email)->first();
+        $activeRegionId = trim((string) ($profile->region ?? ''));
 
-        if ($profile === null) {
-            $local = strtolower(Str::before($user->email, '@'));
-            $base = '';
-
-            for ($index = 0; $index < strlen($local); $index++) {
-                if (strlen($base) >= 24) {
-                    break;
-                }
-
-                $char = substr($local, $index, 1);
-
-                if (($char >= 'a' && $char <= 'z') || ($char >= '0' && $char <= '9') || $char === '.' || $char === '_' || $char === '-') {
-                    $base .= $char;
-                }
-            }
-
-            $base = trim($base, '._-');
-
-            if ($base === '') {
-                $base = 'warga';
-            }
-
-            $profile = Profile::create([
-                'email' => $user->email,
-                'name' => $user->name,
-                'username' => $base,
+        if ($activeRegionId === '') {
+            throw ValidationException::withMessages([
+                'region' => 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
             ]);
         }
+
+        $activeRegion = $directory->find($activeRegionId);
+
+        if ($activeRegion === null) {
+            throw ValidationException::withMessages([
+                'region' => 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
+            ]);
+        }
+
+        $latitude = (float) $validated['latitude'];
+        $longitude = (float) $validated['longitude'];
+
+        try {
+            $insideActiveRegion = $directory->contains($activeRegion['id'], $latitude, $longitude);
+        } catch (RegionLookupException) {
+            throw ValidationException::withMessages([
+                'region' => 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.',
+            ]);
+        }
+
+        if (! $insideActiveRegion) {
+            throw ValidationException::withMessages([
+                'region' => 'Titik kebutuhan berada di luar wilayah '.$activeRegion['label'].'. Kamu hanya bisa mengajukan kebutuhan di wilayah '.$activeRegion['label'].'.',
+            ]);
+        }
+
         $title = trim((string) $validated['title']);
         $location = trim((string) ($validated['location'] ?? ''));
 
@@ -159,8 +169,9 @@ class NeedController extends Controller
             'description' => trim((string) ($validated['description'] ?? '')) ?: null,
             'area' => trim((string) ($validated['area'] ?? '')) ?: null,
             // The pin the form required: without it the need never reaches the map.
-            'latitude' => (float) $validated['latitude'],
-            'longitude' => (float) $validated['longitude'],
+            'latitude' => $latitude,
+            'longitude' => $longitude,
+            'region' => $activeRegion['id'],
             'status' => 'aktif',
         ]);
 
@@ -169,6 +180,74 @@ class NeedController extends Controller
         return redirect()
             ->route('home', ['need' => $need->id])
             ->with('status', 'Kebutuhan “'.$title.'” berhasil diajukan dan sudah tampil di peta.');
+    }
+
+    /**
+     * Add a "Saya juga butuh" support for a need. Support is checked against
+     * the profile's current active administrative region only (the last
+     * successful /region lookup); recorded visits are history and grant no
+     * access. Repeated presses are idempotent so a double-tap never inflates
+     * the count.
+     */
+    public function support(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $user = $request->user();
+        $profile = $this->profileFor((string) $user->email, (string) $user->name);
+        $need = Need::where('id', $id)->first();
+
+        if ($need === null) {
+            return $this->supportError($request, 404, 'Kebutuhan tidak ditemukan.');
+        }
+
+        $directory = app(RegionDirectory::class);
+
+        try {
+            $targetRegion = $this->needRegion($need, $directory);
+        } catch (RegionLookupException) {
+            return $this->supportError($request, 503, 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.');
+        }
+
+        if ($targetRegion === null) {
+            return $this->supportError($request, 422, 'Lokasi kebutuhan ini belum jelas sehingga belum bisa didukung.');
+        }
+
+        $activeRegionId = trim((string) ($profile->region ?? ''));
+
+        if ($activeRegionId === '') {
+            return $this->supportError($request, 422, 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser agar nearFind bisa memastikan kamu berada di wilayah yang sama.');
+        }
+
+        if ($activeRegionId !== $targetRegion['id']) {
+            return $this->supportError($request, 422, 'Kamu berada di luar wilayah '.$targetRegion['label'].'. Dukungan hanya bisa diberikan oleh warga yang sedang berada di wilayah tersebut.');
+        }
+
+        $existing = NeedSupport::where('need_id', $need->id)
+            ->where('profile_id', $profile->id)
+            ->first();
+
+        if ($existing !== null) {
+            return response()->json([
+                'supported' => true,
+                'already_supported' => true,
+                'supporters' => (int) $need->supporters,
+                'message' => 'Kamu sudah mendukung kebutuhan ini.',
+            ]);
+        }
+
+        NeedSupport::create([
+            'need_id' => $need->id,
+            'profile_id' => $profile->id,
+        ]);
+
+        $need->supporters = ((int) $need->supporters) + 1;
+        $need->save();
+
+        return response()->json([
+            'supported' => true,
+            'already_supported' => false,
+            'supporters' => (int) $need->supporters,
+            'message' => 'Dukunganmu untuk “'.$need->title.'” tercatat.',
+        ]);
     }
 
     /**
@@ -225,10 +304,91 @@ class NeedController extends Controller
                 'description' => (string) ($need->description ?? ''),
                 'latitude' => $need->latitude !== null ? (float) $need->latitude : null,
                 'longitude' => $need->longitude !== null ? (float) $need->longitude : null,
+                'region' => (string) ($need->region ?? ''),
                 'opportunity' => (bool) $need->opportunity,
             ];
         }
 
         return $rows;
+    }
+
+    /**
+     * The administrative region a need belongs to: its stored `region` row,
+     * falling back to reverse geocoding its pin for legacy rows written before
+     * the region column was populated.
+     *
+     * @return array{id: string, label: string}|null
+     *
+     * @throws RegionLookupException
+     */
+    private function needRegion(Need $need, RegionDirectory $directory): ?array
+    {
+        $storedId = trim((string) ($need->region ?? ''));
+
+        if ($storedId !== '') {
+            $resolved = $directory->find($storedId);
+
+            if ($resolved !== null) {
+                return $resolved;
+            }
+        }
+
+        if ($need->latitude !== null && $need->longitude !== null) {
+            $resolved = $directory->resolve((float) $need->latitude, (float) $need->longitude);
+
+            if ($resolved !== null) {
+                $need->region = $resolved['id'];
+                $need->save();
+            }
+
+            return $resolved;
+        }
+
+        return null;
+    }
+
+    private function profileFor(string $email, string $name): Profile
+    {
+        $profile = Profile::where('email', $email)->first();
+
+        if ($profile !== null) {
+            return $profile;
+        }
+
+        $local = strtolower(Str::before($email, '@'));
+        $base = '';
+
+        for ($index = 0; $index < strlen($local); $index++) {
+            if (strlen($base) >= 24) {
+                break;
+            }
+
+            $char = substr($local, $index, 1);
+
+            if (($char >= 'a' && $char <= 'z') || ($char >= '0' && $char <= '9') || $char === '.' || $char === '_' || $char === '-') {
+                $base .= $char;
+            }
+        }
+
+        $base = trim($base, '._-');
+
+        if ($base === '') {
+            $base = 'warga';
+        }
+
+        return Profile::create([
+            'email' => $email,
+            'name' => $name,
+            'username' => $base,
+        ]);
+    }
+
+    private function supportError(Request $request, int $status, string $message): JsonResponse|RedirectResponse
+    {
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $message], $status);
+        }
+
+        return redirect()->route('home')->withErrors(['support' => $message]);
     }
 }

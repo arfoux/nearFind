@@ -90,13 +90,37 @@ jobs:
 
       # dist/schema.sql is CREATE-only, so `deploy --mode 3` skips it on this
       # externally managed D1. The companion SQL under database/d1/ still has
-      # to reach the remote database; it uses CREATE IF NOT EXISTS, so this
-      # step is deterministic and safe on every deploy. The D1 name comes from
+      # to reach the remote database; CREATE/INDEX use IF NOT EXISTS and the
+      # legacy ALTER columns are guarded via pragma_table_info, so this step is
+      # deterministic and safe on every deploy. The D1 name comes from
       # wrangler.jsonc, the same source of truth the deploy step reads.
       - name: Apply companion D1 schema (remote)
         run: |
           D1_NAME="$(node -e "const s=require('fs').readFileSync('wrangler.jsonc','utf8').replace(/^\s*\/\/.*$/mg,'');process.stdout.write(JSON.parse(s).d1_databases[0].database_name)")"
+
+          has_column() {
+            local table="$1"
+            local column="$2"
+            npx wrangler d1 execute "$D1_NAME" --remote --yes --json \
+              --command "SELECT name FROM pragma_table_info('$table') WHERE name = '$column'" \
+              | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const start=s.indexOf('[');const end=s.lastIndexOf(']');if(start<0||end<start)process.exit(1);const parsed=JSON.parse(s.slice(start,end+1));process.exit(parsed[0]?.results?.length?0:1);})"
+          }
+
+          add_column_if_missing() {
+            local table="$1"
+            local column="$2"
+            local definition="$3"
+            if ! has_column "$table" "$column"; then
+              npx wrangler d1 execute "$D1_NAME" --remote --yes \
+                --command "ALTER TABLE $table ADD COLUMN $column $definition"
+            fi
+          }
+
           npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_11_17_create_locations.sql"
+          add_column_if_missing profiles region varchar
+          add_column_if_missing needs region varchar
+          npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_12_19_region_scope.sql"
+          npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_12_20_create_regions.sql"
 
       # No composer install: `deploy` provisions a composer-free vendor tree
       # from composer.lock (vendor-lite) — the same path the tool's e2e job
@@ -120,7 +144,7 @@ jobs:
           # echoes it on deploy, so the streamed copy masks it. The log file
           # keeps the raw output for the readiness block below.
           npx laravel-workers deploy --mode 3 --yes --no-cache --d1-id "$D1_ID" --skip-schema 2>&1 \
-            | tee deploy.log \
+            | tee edge-build.log \
             | sed -E 's#https?://[A-Za-z0-9._-]+\.workers\.dev#https://<worker>.workers.dev#g'
 
       # The same reporter as the PR gate, not a second, hand-rolled one: the
@@ -131,7 +155,7 @@ jobs:
       # what keeps the summary alive when the deploy itself fails.
       - name: Verdict — readiness
         if: always()
-        uses: arfoux/laravel-workers/action/verdict@9b329c0453cf26aa9f525c9fa2f67ff85c57a279
+        uses: arfoux/laravel-workers/action/verdict@c521dd6ead1f20299723ebf612eaa27bae24fc16
         with:
-          log: deploy.log
+          log: edge-build.log
           comment: 'false'

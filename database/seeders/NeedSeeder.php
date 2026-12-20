@@ -121,7 +121,11 @@ class NeedSeeder extends Seeder
             unset($row['hours_ago']);
 
             $need = Need::where('title', $row['title'])->first() ?? new Need;
-            $need->fill($row + ['profile_id' => $profile->id, 'status' => 'aktif']);
+            $need->fill($row + [
+                'profile_id' => $profile->id,
+                'region' => 'kota-bandung',
+                'status' => 'aktif',
+            ]);
             $need->created_at = now()->subHours($hoursAgo);
             $need->updated_at = now()->subHours($hoursAgo);
             $need->save();

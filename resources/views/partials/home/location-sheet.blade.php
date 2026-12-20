@@ -185,7 +185,7 @@
                     data-location-picker
                     class="relative mt-1.5 h-[176px] overflow-hidden rounded-xl bg-canvas ring-1 ring-white/10 transition focus-within:ring-2 focus-within:ring-brand-500/40"
                 >
-                    <div data-location-point-canvas class="absolute inset-0 h-full w-full"></div>
+                    <div data-location-point-canvas class="absolute inset-0 z-0 h-full w-full"></div>
 
                     {{-- Solid hint: white text stays legible on any tile tone. --}}
                     <div class="pointer-events-none absolute inset-x-2 bottom-2 z-10 rounded-lg bg-black px-2.5 py-1.5 text-center text-[10px] font-medium text-white">

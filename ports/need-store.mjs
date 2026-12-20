@@ -7,10 +7,11 @@
 // `POST /needs`; both paths are validated with the same rules.
 //
 // The row is the first thing an unauthenticated visitor must not create: with
-// no session the port answers 302 to /auth and writes nothing.
+// no signed-in warga the port answers 302 to /auth and writes nothing.
 
 import bcrypt from 'bcryptjs';
-import { findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
+import { authenticatedUser, findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
+import { regionById, regionContains } from './_regions.mjs';
 
 const MESSAGES = {
   'title.required': 'Ceritakan kebutuhan yang ingin diajukan.',
@@ -115,9 +116,10 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  // No session: the browser goes to the sign-in page and nothing is written.
-  const email = str(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
-  if (email === '') return redirect('/auth');
+  // No signed-in warga: the browser goes to the sign-in page and nothing is written.
+  const user = await authenticatedUser(ctx);
+  if (!user) return redirect('/auth');
+  const email = user.email;
 
   const body = input(ctx);
   const errors = validate(body, env);
@@ -128,7 +130,7 @@ export default async function handle(ctx, env) {
 
   let profile = await findProfileByEmail(db, email);
   if (!profile) {
-    const name = str(ctx.session.get('seal_name')) || 'Warga nearFind';
+    const name = str(user.name) || 'Warga nearFind';
     const username = await uniqueUsername(db, email);
     // Only the sealed deployment credential signs in, so a lazy row keeps an
     // unusable hash (`!` never verifies); it exists to own the need, not login.
@@ -148,6 +150,49 @@ export default async function handle(ctx, env) {
 
   if (!profile) return redirectBack(ctx, { title: 'Profil tidak dapat dibuat.' });
 
+  const latitude = Number.parseFloat(str(body.latitude));
+  const longitude = Number.parseFloat(str(body.longitude));
+  const activeRegionId = str(profile.region).trim();
+
+  if (activeRegionId === '') {
+    return redirectBack(ctx, {
+      region: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
+    });
+  }
+
+  let activeRegion;
+
+  try {
+    activeRegion = await regionById(db, activeRegionId);
+  } catch {
+    return redirectBack(ctx, { region: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.' });
+  }
+
+  if (!activeRegion) {
+    return redirectBack(ctx, {
+      region: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
+    });
+  }
+
+  let insideActiveRegion;
+
+  try {
+    insideActiveRegion = await regionContains(db, activeRegion.id, latitude, longitude, env);
+  } catch {
+    return redirectBack(ctx, { region: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.' });
+  }
+
+  if (!insideActiveRegion) {
+    return redirectBack(ctx, {
+      region:
+        'Titik kebutuhan berada di luar wilayah ' +
+        activeRegion.label +
+        '. Kamu hanya bisa mengajukan kebutuhan di wilayah ' +
+        activeRegion.label +
+        '.',
+    });
+  }
+
   const title = str(body.title).trim();
   const location = str(body.location).trim();
   const description = str(body.description).trim();
@@ -156,11 +201,11 @@ export default async function handle(ctx, env) {
 
   await db
     .prepare(
-      'insert into needs (profile_id, title, marker_label, category, location, description, area, latitude, longitude, supporters, opportunity, status, created_at, updated_at) ' +
-        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)'
+      'insert into needs (profile_id, title, marker_label, category, location, description, area, latitude, longitude, region, supporters, opportunity, status, created_at, updated_at) ' +
+        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)'
     )
     .bind(profile.id, title, title, str(body.category), location || null, description || null, area || null,
-      Number.parseFloat(str(body.latitude)), Number.parseFloat(str(body.longitude)), 'aktif', now, now)
+      latitude, longitude, activeRegion.id, 'aktif', now, now)
     .run();
 
   // Back to the map on the new pin, same as the compiled controller.

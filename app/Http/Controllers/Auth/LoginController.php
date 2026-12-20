@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Models\Profile;
 use App\Support\Seal\Sealer;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -21,12 +22,29 @@ class LoginController extends Controller
 
         $configuredEmail = Str::lower(trim((string) config('seal.auth.email')));
         $configuredHash = trim((string) config('seal.auth.password_hash'));
+        $profile = Profile::findByEmail($request->email());
+        $password = (string) $request->input('password');
+        $name = null;
 
-        // One account, sealed into the deployment: no profile row, no
-        // registration, and no verification gate to consult.
-        if ($configuredEmail === '' || $configuredHash === ''
-            || ! hash_equals($configuredEmail, $request->email())
-            || ! Hash::check((string) $request->input('password'), $configuredHash)) {
+        // Two ways in, one credential each:
+        //  - the sealed deployment credential (`seal.auth`), whose email is half
+        //    of the credential itself;
+        //  - a registered account row (`profiles`) with its own email + hash.
+        // A fully configured deployment binding wins for its own address: a
+        // profile row that registered that email is inert, never a fallback.
+        $isBootstrapAddress = $configuredEmail !== '' && $configuredHash !== ''
+            && hash_equals($configuredEmail, $request->email());
+
+        if ($isBootstrapAddress) {
+            if ($configuredHash !== '' && Hash::check($password, $configuredHash)) {
+                $name = (string) config('seal.auth.name');
+            }
+        } elseif ($profile !== null && is_string($profile->password_hash) && $profile->password_hash !== ''
+            && Hash::check($password, $profile->password_hash)) {
+            $name = (string) $profile->name;
+        }
+
+        if ($name === null) {
             $request->hitRateLimiter();
 
             throw ValidationException::withMessages([
@@ -45,7 +63,7 @@ class LoginController extends Controller
 
         $token = $this->sealer->seal(Sealer::PURPOSE_SESSION, [
             'email' => $request->email(),
-            'name' => (string) config('seal.auth.name'),
+            'name' => $name,
         ], $ttlMs);
 
         $cookie = cookie(
