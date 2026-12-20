@@ -1,13 +1,8 @@
 -- The D1 companion to database/migrations/2026_12_19_065303_add_region_scope_for_contributions.php.
--- Adds the region columns and the visit history table used to scope need
--- submissions and support votes to the warga's home/visited region.
---
--- Idempotent by convention: SQLite has no `ADD COLUMN IF NOT EXISTS`, so the
--- ALTERs are written to fail harmlessly when the column already exists (the
--- deploy step keeps going). CREATE statements use IF NOT EXISTS.
-
-ALTER TABLE profiles ADD COLUMN region varchar;
-ALTER TABLE needs ADD COLUMN region varchar;
+-- Creates the visit history table used to scope support votes. The two
+-- `region` columns are added by the deploy workflow only when missing because
+-- SQLite has no `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`; this file itself
+-- stays safe to re-run via CREATE ... IF NOT EXISTS.
 
 CREATE INDEX IF NOT EXISTS needs_region_index ON needs (region);
 
