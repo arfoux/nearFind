@@ -2,10 +2,12 @@
 
 use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\RegisterController;
 use App\Http\Controllers\HomeController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\NeedController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\RegionController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -28,6 +30,18 @@ Route::post('/needs', [NeedController::class, 'store'])
     ->middleware('auth:seal')
     ->name('needs.store');
 
+// Mencatat wilayah administratif kota/kabupaten aktif pengguna dari
+// koordinat GPS browser via reverse geocoding. Setiap lookup sukses
+// memperbarui wilayah aktif; kunjungan hanya disimpan sebagai riwayat.
+Route::post('/region', [RegionController::class, 'store'])
+    ->middleware('auth:seal')
+    ->name('region.store');
+
+// "Saya juga butuh": dukungan hanya diterima dari wilayah aktif yang sama.
+Route::post('/needs/{id}/support', [NeedController::class, 'support'])
+    ->middleware('auth:seal')
+    ->name('needs.support');
+
 // Withdrawing one of your own submissions.
 Route::delete('/needs/{id}', [NeedController::class, 'destroy'])
     ->middleware('auth:seal')
@@ -41,6 +55,7 @@ Route::post('/locations', [LocationController::class, 'store'])
 Route::middleware('guest:seal')->group(function (): void {
     Route::get('/auth', [AuthController::class, 'create'])->name('login');
     Route::post('/login', [LoginController::class, 'store'])->name('auth.login');
+    Route::post('/register', [RegisterController::class, 'store'])->name('auth.register');
 });
 
 Route::post('/logout', [LoginController::class, 'destroy'])
@@ -55,6 +70,9 @@ Route::post('/logout', [LoginController::class, 'destroy'])
 | `php artisan serve` and the tests. Both sides answer one set of URLs.
 */
 Route::post('/edge/login', [LoginController::class, 'store'])->name('edge.login');
+Route::post('/edge/register', [RegisterController::class, 'store'])->name('edge.register');
 Route::post('/edge/logout', [LoginController::class, 'destroy'])->middleware('auth:seal')->name('edge.logout');
 Route::post('/edge/needs', [NeedController::class, 'store'])->middleware('auth:seal')->name('edge.needs.store');
+Route::post('/edge/needs/{id}/support', [NeedController::class, 'support'])->middleware('auth:seal')->name('edge.needs.support');
 Route::post('/edge/locations', [LocationController::class, 'store'])->middleware('auth:seal')->name('edge.locations.store');
+Route::post('/edge/region', [RegionController::class, 'store'])->middleware('auth:seal')->name('edge.region.store');

@@ -7,10 +7,15 @@
     "/login": "login",
     "/logout": "logout",
     "/locations": "location-store",
+    "/region": "region-store",
+    "/needs": "need-store",
+    "/needs/{id}/support": "need-support",
     "/edge/login": "login",
     "/edge/logout": "logout",
     "/edge/needs": "need-store",
-    "/edge/locations": "location-store"
+    "/edge/needs/{id}/support": "need-support",
+    "/edge/locations": "location-store",
+    "/edge/region": "region-store"
   },
   "static": {
     "/auth": "auth/index.html"

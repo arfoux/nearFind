@@ -14,6 +14,7 @@ use Throwable;
     'email',
     'name',
     'username',
+    'region',
     'phone',
     'bio',
     'password_hash',

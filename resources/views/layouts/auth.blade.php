@@ -1,6 +1,6 @@
 @php
-    $seoTitle = $seoTitle ?? 'Masuk · nearFind';
-    $seoDescription = $seoDescription ?? 'Masuk ke nearFind untuk mendukung dan melaporkan kebutuhan warga di sekitarmu.';
+    $seoTitle = $seoTitle ?? 'Masuk atau Daftar · nearFind';
+    $seoDescription = $seoDescription ?? 'Masuk atau daftar akun nearFind untuk mendukung dan melaporkan kebutuhan warga di sekitarmu.';
     $seoPath = $seoPath ?? '/auth';
     $seoRobots = $seoRobots ?? 'noindex,follow';
     $seoKeywords = $seoKeywords ?? config('needs.seo.keywords');

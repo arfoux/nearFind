@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
     'area',
     'latitude',
     'longitude',
+    'region',
     'distance_km',
     'supporters',
     'opportunity',

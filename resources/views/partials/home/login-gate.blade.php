@@ -60,5 +60,16 @@
                 Masuk
             </a>
         </div>
+
+        <p class="mt-3 text-center text-[10.5px] leading-relaxed text-muted">
+            Belum punya akun?
+            <a
+                href="{{ route('login', ['mode' => 'daftar']) }}"
+                data-login-register
+                class="font-semibold text-brand-200 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/15"
+            >
+                Daftar
+            </a>
+        </p>
     </div>
 </div>

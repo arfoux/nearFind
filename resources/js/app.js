@@ -762,6 +762,10 @@ function announce(message) {
     });
 }
 
+function csrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '';
+}
+
 // One trap for every dialog. Each sheet keeps its own Enter/Escape behaviour;
 // this only keeps Tab inside the open dialog and recovers focus that escaped.
 function trapFocus(container, event) {
@@ -806,6 +810,12 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
         + Math.cos(lat1 * radians) * Math.cos(lat2 * radians) * Math.sin(deltaLng / 2) ** 2;
 
     return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+function formatDistance(distanceKm) {
+    const value = Number(distanceKm);
+
+    return `${(Number.isFinite(value) ? value : 0).toFixed(1).replace('.', ',')} km`;
 }
 
 function areaFromAddress(address = {}) {
@@ -1265,6 +1275,102 @@ function bindPlaceResults(root, handler) {
 // The pin stays at the map centre: nudge, zoom and locate move the camera
 // underneath it. One factory serves two scoped instances so a press in the
 // need sheet can never touch the location sheet's hidden inputs.
+// Ray-casting point-in-polygon over GeoJSON Polygon/MultiPolygon boundaries,
+// matching the server-side PointInPolygon and the worker port. GeoJSON
+// coordinates are [lng, lat]; callers pass latitude first like the location API.
+function pointInPolygon(geometry, latitude, longitude) {
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return false;
+    }
+
+    if (!geometry || typeof geometry !== 'object' || !Array.isArray(geometry.coordinates)) {
+        return false;
+    }
+
+    if (geometry.type === 'Polygon') {
+        return polygonContains(geometry.coordinates, lat, lng);
+    }
+
+    if (geometry.type === 'MultiPolygon') {
+        return geometry.coordinates.some((polygon) => Array.isArray(polygon) && polygonContains(polygon, lat, lng));
+    }
+
+    return false;
+}
+
+function polygonContains(polygon, lat, lng) {
+    if (!Array.isArray(polygon) || polygon.length === 0 || !Array.isArray(polygon[0])) {
+        return false;
+    }
+
+    if (!ringContainsPoint(polygon[0], lat, lng)) {
+        return false;
+    }
+
+    for (let index = 1; index < polygon.length; index += 1) {
+        if (Array.isArray(polygon[index]) && ringContainsPoint(polygon[index], lat, lng)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function ringContainsPoint(ring, lat, lng) {
+    if (!Array.isArray(ring) || ring.length < 3) {
+        return false;
+    }
+
+    let inside = false;
+
+    for (let index = 0; index < ring.length; index += 1) {
+        const current = ring[index];
+        const next = ring[(index + 1) % ring.length];
+
+        if (!Array.isArray(current) || current.length < 2 || !Array.isArray(next) || next.length < 2) {
+            continue;
+        }
+
+        const x1 = Number(current[0]);
+        const y1 = Number(current[1]);
+        const x2 = Number(next[0]);
+        const y2 = Number(next[1]);
+
+        if (![x1, y1, x2, y2].every(Number.isFinite)) {
+            continue;
+        }
+
+        if (pointOnSegment(x1, y1, x2, y2, lng, lat)) {
+            return true;
+        }
+
+        const crosses = ((y1 > lat) !== (y2 > lat))
+            && (lng < ((x2 - x1) * (lat - y1)) / (y2 - y1) + x1);
+
+        if (crosses) {
+            inside = !inside;
+        }
+    }
+
+    return inside;
+}
+
+function pointOnSegment(x1, y1, x2, y2, lng, lat) {
+    const cross = (lng - x1) * (y2 - y1) - (lat - y1) * (x2 - x1);
+
+    if (Math.abs(cross) > 1e-12) {
+        return false;
+    }
+
+    return lng >= Math.min(x1, x2) - 1e-9
+        && lng <= Math.max(x1, x2) + 1e-9
+        && lat >= Math.min(y1, y2) - 1e-9
+        && lat <= Math.max(y1, y2) + 1e-9;
+}
+
 function createPointPicker({
     root,
     picker,
@@ -1283,19 +1389,26 @@ function createPointPicker({
     summarySuffix,
     signal,
     notify,
+    onLocate = null,
+    validatePoint = null,
 }) {
     let map = null;
     let syncing = false;
     let areaTimer = null;
     let areaRequest = 0;
+    let areaAbort = null;
+    let areaDirty = false;
     let disposed = false;
     let tileLayer = null;
     let tileUrl = '';
+    let lastValidPoint = null;
 
     function putPoint(lat, lng) {
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
             return;
         }
+
+        lastValidPoint = [lat, lng];
 
         if (latInput) latInput.value = lat.toFixed(6);
         if (lngInput) lngInput.value = lng.toFixed(6);
@@ -1307,41 +1420,64 @@ function createPointPicker({
     }
 
     // Real reverse geocoding, bounded and debounced: a nudged pin must not fire
-    // a request per pixel, and a failed lookup leaves the field editable.
+    // a request per pixel, and a failed lookup leaves the field editable. Manual
+    // typing marks the field dirty so the next pan cannot overwrite it.
+    function cancelAreaFetch() {
+        window.clearTimeout(areaTimer);
+        areaTimer = null;
+        areaRequest += 1;
+        areaAbort?.abort();
+        areaAbort = null;
+        busy?.classList.add('hidden');
+        busy?.classList.remove('flex');
+    }
+
     function fetchArea(lat, lng) {
-        if (!areaInput || areaInput.value.trim() !== '') {
+        if (!areaInput || areaDirty) {
             return;
         }
 
-        window.clearTimeout(areaTimer);
+        cancelAreaFetch();
+
         areaTimer = window.setTimeout(async () => {
-            if (disposed || signal?.aborted) {
+            areaTimer = null;
+
+            if (disposed || signal?.aborted || areaDirty) {
                 return;
             }
 
             const request = ++areaRequest;
+            const abort = new AbortController();
+            const abortFromPage = () => abort.abort();
+            areaAbort = abort;
+            signal?.addEventListener('abort', abortFromPage, { once: true });
             busy?.classList.remove('hidden');
             busy?.classList.add('flex');
 
             try {
                 const response = await fetch(
                     `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&lat=${lat}&lon=${lng}`,
-                    { headers: { Accept: 'application/json' }, signal },
+                    { headers: { Accept: 'application/json' }, signal: abort.signal },
                 );
 
-                if (!response.ok || request !== areaRequest || disposed) {
+                if (!response.ok || request !== areaRequest || disposed || areaDirty) {
                     return;
                 }
 
                 const data = await response.json();
 
-                if (areaInput && areaInput.value.trim() === '') {
-                    const area = areaFromAddress(data?.address ?? {});
-                    if (area) areaInput.value = area;
+                if (request !== areaRequest || disposed || areaDirty) {
+                    return;
                 }
+
+                const area = areaFromAddress(data?.address ?? {});
+                if (area) areaInput.value = area;
             } catch {
-                // Offline or rate limited: the visitor can still type the area.
+                // Offline, aborted, or rate limited: the visitor can still type the area.
             } finally {
+                signal?.removeEventListener('abort', abortFromPage);
+                if (areaAbort === abort) areaAbort = null;
+
                 if (request === areaRequest) {
                     busy?.classList.add('hidden');
                     busy?.classList.remove('flex');
@@ -1350,9 +1486,54 @@ function createPointPicker({
         }, 420);
     }
 
-    function centerOn(lat, lng, { zoom } = {}) {
-        if (!map || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    // Clear the manual-edit lock so the next reverse geocode may refill the area.
+    function resetArea() {
+        areaDirty = false;
+        cancelAreaFetch();
+    }
+
+    function validationError(lat, lng) {
+        if (typeof validatePoint !== 'function') {
+            return null;
+        }
+
+        try {
+            return validatePoint(lat, lng) || null;
+        } catch {
+            return null;
+        }
+    }
+
+    // Rejection outside the active administrative boundary snaps the camera
+    // back to the last accepted pin instead of leaving an invalid point in
+    // the hidden inputs the form posts.
+    function snapBack() {
+        if (!map || !lastValidPoint) {
             return;
+        }
+
+        syncing = true;
+
+        try {
+            setViewWithPadding(map, [lastValidPoint[0], lastValidPoint[1]], map.getZoom());
+        } finally {
+            syncing = false;
+        }
+    }
+
+    function centerOn(lat, lng, { zoom, skipValidation = false } = {}) {
+        if (!map || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+            return false;
+        }
+
+        if (!skipValidation) {
+            const error = validationError(lat, lng);
+
+            if (error) {
+                notify?.(error);
+                snapBack();
+                return false;
+            }
         }
 
         syncing = true;
@@ -1365,6 +1546,7 @@ function createPointPicker({
 
         putPoint(lat, lng);
         fetchArea(lat, lng);
+        return true;
     }
 
     function commit() {
@@ -1373,6 +1555,14 @@ function createPointPicker({
         }
 
         const center = map.getCenter();
+        const error = validationError(center.lat, center.lng);
+
+        if (error) {
+            notify?.(error);
+            snapBack();
+            return;
+        }
+
         putPoint(center.lat, center.lng);
         fetchArea(center.lat, center.lng);
     }
@@ -1399,20 +1589,36 @@ function createPointPicker({
 
     function locate() {
         if (!('geolocation' in navigator)) {
-            notify('Browser ini tidak mendukung fitur lokasi.');
+            notify?.('Browser ini tidak mendukung fitur lokasi.');
             return;
         }
 
         navigator.geolocation.getCurrentPosition(
-            ({ coords }) => {
+            async ({ coords }) => {
                 if (disposed || !map) {
                     return;
                 }
 
+                areaDirty = false;
+                cancelAreaFetch();
                 if (areaInput) areaInput.value = '';
+
+                try {
+                    const proceed = await onLocate?.(coords);
+                    if (proceed === false) {
+                        return;
+                    }
+                } catch {
+                    return;
+                }
+
+                if (disposed || !map) {
+                    return;
+                }
+
                 centerOn(coords.latitude, coords.longitude, { zoom: 17 });
             },
-            () => notify('Lokasi kamu tidak bisa dibaca. Geser peta saja.'),
+            () => notify?.('Lokasi kamu tidak bisa dibaca. Izinkan akses lokasi di browser, lalu coba lagi.'),
             { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
         );
     }
@@ -1425,10 +1631,11 @@ function createPointPicker({
         }
 
         const start = initialPoint();
+        const hasStart = Array.isArray(start) && Number.isFinite(start[0]) && Number.isFinite(start[1]);
 
         try {
             map = createLeafletMap(canvas, {
-                center: toLeafletLatLng(start),
+                center: toLeafletLatLng(hasStart ? start : [107.5944, -6.8903]),
                 zoom: 16,
                 minZoom: 12,
                 maxZoom: 18,
@@ -1445,7 +1652,9 @@ function createPointPicker({
 
         map.on('moveend', commit);
         map.on('click', commit);
-        centerOn(start[1], start[0]);
+        if (hasStart) {
+            centerOn(start[1], start[0], { skipValidation: true });
+        }
 
         return true;
     }
@@ -1463,6 +1672,11 @@ function createPointPicker({
         });
 
         root?.querySelector(attributeSelector(locateAttr))?.addEventListener('click', locate);
+
+        areaInput?.addEventListener('input', () => {
+            areaDirty = true;
+            cancelAreaFetch();
+        });
     }
 
     function setStyle(url) {
@@ -1478,7 +1692,7 @@ function createPointPicker({
 
     function destroy() {
         disposed = true;
-        window.clearTimeout(areaTimer);
+        cancelAreaFetch();
 
         if (map) {
             try {
@@ -1491,7 +1705,7 @@ function createPointPicker({
         }
     }
 
-    return { ensure, bind, centerOn, setStyle, destroy };
+    return { ensure, bind, centerOn, resetArea, cancelArea: cancelAreaFetch, setStyle, destroy };
 }
 
 const DEFAULT_MAP_STYLE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -1531,6 +1745,7 @@ function initPage() {
     initPasswordToggles();
     initAuthTabs();
     initNeedsList();
+    initNeedDistances();
     initMapPage();
 }
 
@@ -1854,8 +2069,10 @@ function initPasswordToggles() {
 }
 
 // The auth page renders both forms and switches between them client-side. The
-// register form is reachable by URL too (`/auth?mode=register`), which is what a
-// failed registration redirects back to.
+// register form is reachable by URL too (`/auth?mode=daftar`, or `?mode=register`
+// for older links), which is what a failed registration redirects back to. The
+// edge serves `/auth` as a static prerender, so parsing the query here (not in
+// the view) is what opens the register tab for `?mode=daftar` on the worker.
 function initAuthTabs() {
     const root = document.querySelector('[data-auth]');
 
@@ -1869,7 +2086,9 @@ function initAuthTabs() {
     const requestedMode = params.get('mode');
     const startsAsRegister =
         requestedMode === 'register' ||
+        requestedMode === 'daftar' ||
         window.location.hash === '#register' ||
+        window.location.hash === '#daftar' ||
         root.dataset.authInitial === 'register';
     let mode = startsAsRegister ? 'register' : 'login';
 
@@ -1896,7 +2115,7 @@ function initAuthTabs() {
             const url = new URL(window.location.href);
 
             if (mode === 'register') {
-                url.searchParams.set('mode', 'register');
+                url.searchParams.set('mode', 'daftar');
             } else {
                 url.searchParams.delete('mode');
             }
@@ -2013,6 +2232,48 @@ function initNeedsList() {
     applyFilters();
 }
 
+// The list pages render rows on the server, where the viewer's GPS point is
+// unknown. Hydrate every distance label from the browser's current position so
+// the recap and the explore list agree with the map card.
+function initNeedDistances() {
+    const elements = [...document.querySelectorAll('[data-need-distance]')];
+
+    if (elements.length === 0 || !('geolocation' in navigator)) {
+        return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+            elements.forEach((element) => {
+                if (!element.isConnected) {
+                    return;
+                }
+
+                const rawLat = element.dataset.needLat ?? '';
+                const rawLng = element.dataset.needLng ?? '';
+
+                if (rawLat === '' || rawLng === '') {
+                    return;
+                }
+
+                const lat = Number(rawLat);
+                const lng = Number(rawLng);
+
+                if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+                    return;
+                }
+
+                const distanceKm = haversineMeters(coords.latitude, coords.longitude, lat, lng) / 1000;
+                element.textContent = formatDistance(distanceKm);
+            });
+        },
+        () => {
+            // Permission denied or unavailable: keep the server fallback.
+        },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+    );
+}
+
 function initNearFind(
     { categories, needs, locations = [], authenticated = false, mapStyleUrl = DEFAULT_MAP_STYLE_URL, mapDarkStyleUrl, mapLightStyleUrl, flash = null, poi = null },
     { mapElement, needCardElement },
@@ -2048,6 +2309,7 @@ function initNearFind(
         markers: new Map(),
         locationMarkers: new Map(),
         authenticated: Boolean(authenticated),
+        region: null,
     };
 
     const searchInput = document.getElementById('need-search');
@@ -2062,6 +2324,8 @@ function initNearFind(
     const loginMessage = loginGate?.querySelector('[data-login-message]');
     const loginSubmit = loginGate?.querySelector('[data-login-submit]');
     const submitSheet = document.getElementById('submit-sheet');
+    const needLatInput = submitSheet?.querySelector('[data-point-lat]');
+    const needLngInput = submitSheet?.querySelector('[data-point-lng]');
     const locationSheet = document.getElementById('location-sheet');
     const locationForm = locationSheet?.querySelector('[data-location-form]');
     const locationPlaceSearch = locationSheet?.querySelector('[data-place-search]');
@@ -2116,6 +2380,31 @@ function initNearFind(
     let mainTileUrl = '';
     let userMarker = null;
     let userPoint = null;
+
+    function needDistanceKm(need) {
+        const point = needPoint(need);
+
+        if (userPoint && point) {
+            return haversineMeters(userPoint[0], userPoint[1], point[1], point[0]) / 1000;
+        }
+
+        const stored = Number(need?.distance_km);
+
+        return Number.isFinite(stored) ? stored : 0;
+    }
+
+    function setUserPoint(latitude, longitude) {
+        const lat = Number(latitude);
+        const lng = Number(longitude);
+
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+            return;
+        }
+
+        userPoint = [lat, lng];
+        renderCard({ preserveScroll: true });
+    }
+
     let toastTimeout = null;
     let loginReturnFocus = null;
     let mapErrors = 0;
@@ -2130,6 +2419,7 @@ function initNearFind(
     let locationSearchSeq = 0;
     let resizeObserver = null;
     let disposed = false;
+    let regionPromise = null;
     let topAreaResults = [];
     let topAreaQuery = '';
     let areaPreview = null;
@@ -2316,10 +2606,6 @@ function initNearFind(
     applyFilters({ fit: true, syncUrl: false });
     setCardExpanded(cardExpanded);
 
-    if (submitSheet?.dataset.initialOpen === 'true') {
-        openSubmitSheet();
-    }
-
     // A flash arrives with the redirect back to the map after a submission; it
     // is shown once the map has had a frame to paint, so the toast is not lost
     // behind the initial skeleton.
@@ -2347,6 +2633,10 @@ function initNearFind(
             if (state.selectedId !== null) {
                 focusNeedOnMap(state.selectedId);
             }
+
+            // Read the visitor's own point for the distance label without
+            // pulling the camera away from the linked need.
+            locateUser({ silent: true, recenter: false });
         } else {
             fitMapToFiltered();
             locateUser({ silent: true });
@@ -2497,6 +2787,26 @@ function initNearFind(
             trapFocus(submitSheet, event);
         }, listenerOptions);
 
+        submitSheet?.querySelector('form')?.addEventListener('submit', (event) => {
+            const latitude = Number.parseFloat(needLatInput?.value ?? '');
+            const longitude = Number.parseFloat(needLngInput?.value ?? '');
+
+            if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+                event.preventDefault();
+                showToast('Tandai dulu titik lokasi kebutuhan di peta.');
+                announce('Tandai dulu titik lokasi kebutuhan di peta.');
+                return;
+            }
+
+            const message = needPointBoundaryError(latitude, longitude);
+
+            if (message) {
+                event.preventDefault();
+                showToast(message);
+                announce(message);
+            }
+        }, listenerOptions);
+
         locationSheet?.addEventListener('keydown', (event) => {
             trapFocus(locationSheet, event);
         }, listenerOptions);
@@ -2595,6 +2905,11 @@ function initNearFind(
         }, listenerOptions);
 
         needCardElement.addEventListener('click', (event) => {
+            if (event.target.closest('[data-support-button]')) {
+                supportNeed(state.selectedId);
+                return;
+            }
+
             if (event.target.closest('[data-share-button]')) {
                 shareNeed(state.selectedId);
                 return;
@@ -2873,15 +3188,18 @@ function initNearFind(
             return;
         }
         closePoiPanel();
-
-        const centerPoint = reticlePoint();
-
-        if (centerPoint) {
-            setPickerPoint(needLatInput, needLngInput, centerPoint);
-        }
-
         closeFilterSheet();
+
         submitReturnFocus = trigger instanceof HTMLElement ? trigger : document.activeElement;
+
+        const hadUserPoint = Boolean(userPoint);
+
+        if (userPoint) {
+            setPickerPoint(needLatInput, needLngInput, [userPoint[1], userPoint[0]]);
+        } else {
+            if (needLatInput) needLatInput.value = '';
+            if (needLngInput) needLngInput.value = '';
+        }
 
         submitSheet.classList.remove('hidden');
         submitSheet.classList.add('flex');
@@ -2894,9 +3212,49 @@ function initNearFind(
         // so it is only created once the sheet is actually on screen.
         const created = needPicker.ensure();
 
-        if (!created && centerPoint) {
-            needPicker.centerOn(centerPoint[1], centerPoint[0]);
+        if (!created && userPoint) {
+            needPicker.centerOn(userPoint[0], userPoint[1]);
         }
+
+        if (!state.authenticated) {
+            return;
+        }
+
+        const regionRequest = ensureRegion();
+
+        if (hadUserPoint) {
+            if (!state.region) {
+                void regionRequest.then((result) => {
+                    if (disposed || result?.region) {
+                        return;
+                    }
+
+                    const message = result?.message || 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.';
+                    showToast(message);
+                    announce(message);
+                });
+            }
+
+            return;
+        }
+
+        // No GPS fix yet: ask for location permission and drop the marker on
+        // the visitor's own position once it arrives.
+        void regionRequest.then((result) => {
+            if (disposed || submitSheet.classList.contains('hidden')) {
+                return;
+            }
+
+            if (result?.region && userPoint) {
+                setPickerPoint(needLatInput, needLngInput, [userPoint[1], userPoint[0]]);
+                needPicker.centerOn(userPoint[0], userPoint[1]);
+                return;
+            }
+
+            const message = result?.message || 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.';
+            showToast(message);
+            announce(message);
+        });
     }
 
     function closeSubmitSheet() {
@@ -2906,6 +3264,7 @@ function initNearFind(
 
         submitSheet.classList.add('hidden');
         submitSheet.classList.remove('flex');
+        needPicker.cancelArea();
 
         if (submitReturnFocus instanceof HTMLElement) {
             submitReturnFocus.focus({ preventScroll: true });
@@ -2918,10 +3277,8 @@ function initNearFind(
     // Both sheets choose a point the same way: the pin stays at the map centre
     // and the map moves under it. One factory, two scoped instances, so a press
     // in the need sheet can never touch the location sheet's hidden inputs.
-    const needLatInput = submitSheet?.querySelector('[data-point-lat]');
-    const needLngInput = submitSheet?.querySelector('[data-point-lng]');
 
-    /** The point already in the form, else the need being viewed, else the city. */
+    /** The point already in the form, else the visitor's GPS point; never the default city. */
     function storedPoint() {
         const lat = Number.parseFloat(needLatInput?.value ?? '');
         const lng = Number.parseFloat(needLngInput?.value ?? '');
@@ -2930,15 +3287,11 @@ function initNearFind(
             return [lng, lat];
         }
 
-        const selected = state.needs.find((need) => need.id === state.selectedId);
-
-        const point = needPoint(selected);
-
-        if (point) {
-            return point;
+        if (userPoint) {
+            return [userPoint[1], userPoint[0]];
         }
 
-        return [107.5944, -6.8903];
+        return null;
     }
 
     /** The visual reticle was removed; the map centre remains the capture point for a sheet. */
@@ -2971,9 +3324,30 @@ function initNearFind(
         styleUrl: () => themeStyles[currentTheme()],
         summarySuffix: 'pin tepat di lokasi kebutuhan',
         signal: controller.signal,
-        notify: showToast,
+        notify: (message) => {
+            showToast(message);
+            announce(message);
+        },
+        validatePoint: needPointBoundaryError,
+        onLocate: async (coords) => {
+            setUserPoint(coords.latitude, coords.longitude);
+            const data = await recordRegion(coords.latitude, coords.longitude);
+
+            if (data?.region) {
+                return true;
+            }
+
+            const message = data?.message || 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.';
+            showToast(message);
+            announce(message);
+            return false;
+        },
     });
     needPicker.bind();
+
+    if (submitSheet?.dataset.initialOpen === 'true') {
+        openSubmitSheet();
+    }
 
     const locationPicker = createPointPicker({
         root: locationSheet,
@@ -2996,6 +3370,10 @@ function initNearFind(
         summarySuffix: 'titik lokasi yang akan disimpan',
         signal: controller.signal,
         notify: showToast,
+        onLocate: (coords) => {
+            setUserPoint(coords.latitude, coords.longitude);
+            return recordRegion(coords.latitude, coords.longitude);
+        },
     });
     locationPicker.bind();
 
@@ -4160,6 +4538,7 @@ function initNearFind(
 
         locationSheet.classList.add('hidden');
         locationSheet.classList.remove('flex');
+        locationPicker.cancelArea();
         window.clearTimeout(locationSearchTimer);
         locationSearchController?.abort();
         resetPlaceResults(locationResults);
@@ -4172,6 +4551,8 @@ function initNearFind(
     }
 
     function prefillLocationForm(place) {
+        locationPicker.resetArea();
+
         const set = (input, value) => {
             if (input) {
                 input.value = value ?? '';
@@ -4510,7 +4891,7 @@ function initNearFind(
             <article class="need-card-enter">
                 <div class="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-muted">
                     ${icon('pin', 'mt-0.5 size-3.5 shrink-0 text-brand-300')}
-                    <span>${escapeHtml(need.location)} <span class="text-brand-200">• ${escapeHtml(formatDistance(need.distance_km))}</span></span>
+                    <span>${escapeHtml(need.location)} <span class="text-brand-200">• ${escapeHtml(formatDistance(needDistanceKm(need)))}</span></span>
                 </div>
 
                 <p class="mt-2 line-clamp-3 text-[12.5px] leading-[1.6] text-muted [@media(max-height:719px)]:line-clamp-2">${escapeHtml(need.description)}</p>
@@ -4524,9 +4905,19 @@ function initNearFind(
                 </div>
 
                 <div class="mt-2.5 flex gap-2">
-                    <button type="button" data-share-button class="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-50 px-4 text-[12px] font-semibold text-brand-200 transition hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25" aria-label="Bagikan ${escapeHtml(need.title)}">
+                    <button
+                        type="button"
+                        data-support-button
+                        ${need.supported ? 'disabled' : ''}
+                        class="inline-flex h-11 flex-[1.35] items-center justify-center gap-2 rounded-xl bg-brand-700 px-3 text-[12px] font-semibold text-white shadow-[0_12px_24px_-16px_rgba(0,0,0,0.8)] transition hover:bg-brand-800 disabled:cursor-default disabled:bg-brand-50 disabled:text-brand-200 disabled:shadow-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
+                    >
+                        ${icon('heart', 'size-4 shrink-0')}
+                        <span data-support-label>${need.supported ? 'Sudah kamu dukung' : 'Saya juga butuh'}</span>
+                    </button>
+
+                    <button type="button" data-share-button class="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-50 px-3 text-[11.5px] font-semibold text-brand-200 transition hover:bg-brand-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25" aria-label="Bagikan ${escapeHtml(need.title)}">
                         ${icon('share', 'size-4 shrink-0')}
-                        Bagikan kebutuhan ini
+                        Bagikan
                     </button>
                 </div>
             </article>
@@ -4684,7 +5075,206 @@ function initNearFind(
         }
     }
 
-    function locateUser({ silent = false } = {}) {
+    function needPointBoundaryError(latitude, longitude) {
+        const region = state.region;
+
+        if (!region) {
+            return 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.';
+        }
+
+        if (!region.boundary) {
+            return null;
+        }
+
+        if (pointInPolygon(region.boundary, latitude, longitude)) {
+            return null;
+        }
+
+        const label = region.label || 'wilayahmu';
+
+        return `Titik kebutuhan berada di luar wilayah ${label}. Kamu hanya bisa mengajukan kebutuhan di wilayah ${label}.`;
+    }
+
+    function readUserCoordinates() {
+        return new Promise((resolve, reject) => {
+            if (!('geolocation' in navigator)) {
+                reject(new Error('Browser ini tidak mendukung fitur lokasi.'));
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                ({ coords }) => resolve({ latitude: coords.latitude, longitude: coords.longitude }),
+                (error) => {
+                    const message = error?.code === 1
+                        ? 'Izin lokasi ditolak. Izinkan akses lokasi di browser agar nearFind bisa menentukan wilayahmu.'
+                        : 'Lokasi kamu tidak bisa dibaca. Pastikan GPS aktif, lalu coba lagi.';
+                    reject(new Error(message));
+                },
+                { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+            );
+        });
+    }
+
+    async function recordRegion(latitude, longitude) {
+        if (!state.authenticated || disposed) {
+            return null;
+        }
+
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+            return null;
+        }
+
+        try {
+            const response = await fetch('/region', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ latitude, longitude }),
+            });
+            const data = await response.json().catch(() => null);
+
+            if (!response.ok) {
+                // A failed lookup keeps the active region untouched but still
+                // carries a message the caller can show.
+                return data && typeof data === 'object' ? data : null;
+            }
+
+            if (data?.region) {
+                state.region = data.region;
+            } else if (data && data.region === null) {
+                state.region = null;
+            }
+
+            return data;
+        } catch {
+            return null;
+        }
+    }
+
+    function ensureRegion() {
+        if (!state.authenticated || disposed) {
+            return Promise.resolve(null);
+        }
+
+        if (state.region) {
+            return Promise.resolve({ region: state.region });
+        }
+
+        if (regionPromise) {
+            return regionPromise;
+        }
+
+        regionPromise = readUserCoordinates()
+            .then(async ({ latitude, longitude }) => {
+                setUserPoint(latitude, longitude);
+                const data = await recordRegion(latitude, longitude);
+
+                if (data) {
+                    return data;
+                }
+
+                return {
+                    region: null,
+                    message: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.',
+                };
+            })
+            .catch((error) => ({
+                region: null,
+                message: error?.message || 'Lokasi kamu tidak bisa dibaca. Izinkan akses lokasi di browser, lalu coba lagi.',
+            }))
+            .finally(() => {
+                regionPromise = null;
+            });
+
+        return regionPromise;
+    }
+
+    async function supportNeed(needId) {
+        const button = needCardElement.querySelector('[data-support-button]');
+
+        if (!requireLogin('support', button)) {
+            return;
+        }
+
+        const need = state.needs.find((item) => item.id === needId);
+
+        if (!need || !button || button.disabled) {
+            return;
+        }
+
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+
+        const label = button.querySelector('[data-support-label]');
+        if (label) {
+            label.textContent = 'Menyimpan...';
+        }
+
+        const regionResult = await ensureRegion();
+
+        if (!regionResult || !regionResult.region) {
+            const message = regionResult?.message || 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.';
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            if (label) {
+                label.textContent = 'Saya juga butuh';
+            }
+            showToast(message);
+            announce(message);
+            return;
+        }
+
+        try {
+            const response = await fetch(`/needs/${encodeURIComponent(need.id)}/support`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: '{}',
+            });
+            const data = await response.json().catch(() => null);
+
+            if (!response.ok) {
+                const message = data?.message || 'Dukungan belum bisa ditambahkan. Coba lagi.';
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+                if (label) {
+                    label.textContent = 'Saya juga butuh';
+                }
+                showToast(message);
+                announce(message);
+                return;
+            }
+
+            need.supporters = Number(data?.supporters) || need.supporters;
+            need.supported = true;
+            renderCard({ preserveScroll: true });
+            refreshMarker(need);
+            applyMarkerDeclutter();
+
+            const message = data?.message || 'Dukunganmu tercatat.';
+            showToast(message);
+            announce(message);
+        } catch {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            if (label) {
+                label.textContent = 'Saya juga butuh';
+            }
+            showToast('Dukungan belum bisa ditambahkan. Periksa koneksi lalu coba lagi.');
+        }
+    }
+
+    function locateUser({ silent = false, recenter = true } = {}) {
         if (disposed || !map) {
             return;
         }
@@ -4711,7 +5301,7 @@ function initNearFind(
                 }
 
                 const location = toLeafletLatLng([coords.longitude, coords.latitude]);
-                userPoint = [coords.latitude, coords.longitude];
+                setUserPoint(coords.latitude, coords.longitude);
 
                 if (userMarker) {
                     userMarker.remove();
@@ -4733,11 +5323,25 @@ function initNearFind(
                     riseOnHover: false,
                 }).addTo(map);
 
-                map.flyTo(location, 16, { animate: true, duration: 0.6 });
+                if (recenter) {
+                    map.flyTo(location, 16, { animate: true, duration: 0.6 });
+                }
 
                 if (!silent) {
                     showToast('Lokasi kamu ditemukan.');
                 }
+
+                recordRegion(coords.latitude, coords.longitude).then((result) => {
+                    if (disposed || silent) {
+                        return;
+                    }
+
+                    if (result?.region) {
+                        showToast(`Lokasi kamu ditemukan. Wilayah: ${result.region.label}.`);
+                    } else if (result?.message) {
+                        showToast(result.message);
+                    }
+                });
 
                 button?.removeAttribute('aria-busy');
                 button?.classList.remove('opacity-60');
@@ -4795,10 +5399,6 @@ function initNearFind(
 
     function displaySupporters(need) {
         return Number(need.supporters) || 0;
-    }
-
-    function formatDistance(distanceKm) {
-        return `${Number(distanceKm).toFixed(1).replace('.', ',')} km`;
     }
 
     return () => {

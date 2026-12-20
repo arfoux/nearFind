@@ -106,7 +106,7 @@ class SeoMetadataTest extends TestCase
         $response->assertOk();
         $html = $response->getContent();
 
-        $this->assertStringContainsString('<title>Masuk · nearFind</title>', $html);
+        $this->assertStringContainsString('<title>Masuk atau Daftar · nearFind</title>', $html);
         $this->assertStringContainsString('<meta name="robots" content="noindex,follow">', $html);
         $this->assertStringContainsString('<link rel="canonical" href="https://nf.nietzsc.de/auth">', $html);
         $this->assertStringNotContainsString('<meta name="robots" content="index,follow">', $html);

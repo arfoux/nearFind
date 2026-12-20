@@ -37,7 +37,7 @@
             </div>
 
             <p class="mt-5 text-[10.5px] leading-relaxed text-muted">
-                Masuk memakai kredensial tersegel yang disiapkan untuk deployment ini. Tidak ada pendaftaran atau verifikasi email.
+                Daftar akun baru langsung aktif, atau masuk dengan akun yang sudah terdaftar.
             </p>
         </main>
         <footer class="sr-only">nearFind, peta kebutuhan warga.</footer>

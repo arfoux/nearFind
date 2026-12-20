@@ -19,3 +19,8 @@ NEARFIND_AUTH_PASSWORD_HASH=bcrypt-local-placeholder
 # Optional: set NEARFIND_CATEGORIES to enable the edge category check.
 # When it is unset, the edge category check is disabled.
 # NEARFIND_CATEGORIES=
+#
+# Optional: NEARFIND_REGIONS overrides the worker's copy of config/needs.php
+# `regions` (JSON array, same shape as the PHP config). Leave unset to use the
+# built-in mirror of Kota Bandung and Kota Cimahi.
+# NEARFIND_REGIONS=
