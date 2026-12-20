@@ -126,7 +126,7 @@
                     data-point-picker
                     class="relative mt-1.5 h-[176px] overflow-hidden rounded-xl bg-canvas ring-1 ring-white/10 transition focus-within:ring-2 focus-within:ring-brand-500/40"
                 >
-                    <div data-point-canvas class="absolute inset-0 h-full w-full"></div>
+                    <div data-point-canvas class="absolute inset-0 z-0 h-full w-full"></div>
 
                     {{-- Bottom, not top: the pin hangs from the centre upwards and a
                          top banner sat right on top of it. --}}
