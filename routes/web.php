@@ -30,13 +30,14 @@ Route::post('/needs', [NeedController::class, 'store'])
     ->middleware('auth:seal')
     ->name('needs.store');
 
-// Mencatat wilayah pengguna dari koordinat GPS browser. Wilayah pertama
-// menjadi wilayah rumah; setiap kunjungan masuk riwayat untuk syarat dukungan.
+// Mencatat wilayah administratif kota/kabupaten aktif pengguna dari
+// koordinat GPS browser via reverse geocoding. Setiap lookup sukses
+// memperbarui wilayah aktif; kunjungan hanya disimpan sebagai riwayat.
 Route::post('/region', [RegionController::class, 'store'])
     ->middleware('auth:seal')
     ->name('region.store');
 
-// "Saya juga butuh": dukungan hanya diterima dari wilayah yang sama.
+// "Saya juga butuh": dukungan hanya diterima dari wilayah aktif yang sama.
 Route::post('/needs/{id}/support', [NeedController::class, 'support'])
     ->middleware('auth:seal')
     ->name('needs.support');

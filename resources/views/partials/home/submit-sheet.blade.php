@@ -242,7 +242,7 @@
                 @include('partials.icon', ['name' => 'info', 'class' => 'mt-0.5 size-4 shrink-0 text-brand-300'])
 
                 <p class="text-[10.5px] leading-relaxed text-muted">
-                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu. Titik lokasi harus berada di wilayahmu atau wilayah yang sedang kamu kunjungi.
+                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu. Titik lokasi harus berada di dalam batas wilayah administratif kota/kabupaten tempatmu berada.
                 </p>
             </div>
 

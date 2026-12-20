@@ -5,39 +5,57 @@ namespace App\Http\Controllers;
 use App\Http\Requests\Region\StoreRegionRequest;
 use App\Models\Profile;
 use App\Models\ProfileVisit;
+use App\Support\Regions\RegionDirectory;
+use App\Support\Regions\RegionLookupException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Str;
 
 /**
- * Records the signed-in visitor's current region from browser coordinates.
- * The client calls this whenever geolocation succeeds on the map. The first
- * detected region becomes the profile's home region; every detected region is
- * also kept as a visit so a warga can support needs while physically there.
+ * Records the signed-in visitor's current administrative region from browser
+ * GPS coordinates via reverse geocoding. The active city/regency is updated
+ * on every successful lookup (so moving Semarang → Tegal switches the area)
+ * and the boundary travels back to the client for immediate pin validation;
+ * the server re-checks the same boundary before accepting a need.
  */
 class RegionController extends Controller
 {
     public function store(StoreRegionRequest $request): JsonResponse
     {
         $validated = $request->validated();
-        $profile = $this->profileFor((string) $request->user()->email, (string) $request->user()->name);
+        $user = $request->user();
+        $profile = $this->profileFor((string) $user->email, (string) $user->name);
+        $directory = app(RegionDirectory::class);
 
-        $region = $this->resolveRegion(
-            (float) $validated['latitude'],
-            (float) $validated['longitude'],
-        );
-
-        if ($region === null) {
+        try {
+            $region = $directory->resolve(
+                (float) $validated['latitude'],
+                (float) $validated['longitude'],
+            );
+        } catch (RegionLookupException) {
             return response()->json([
                 'region' => null,
-                'message' => 'Lokasimu berada di luar wilayah layanan nearFind.',
+                'message' => 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.',
+            ], 503);
+        }
+
+        if ($region === null) {
+            // The geocoder answered but placed the visitor outside any
+            // administrative city/regency: there is no current region to
+            // contribute from, so do not keep a stale one active.
+            $profile->region = null;
+            $profile->save();
+
+            return response()->json([
+                'region' => null,
+                'message' => 'Lokasimu tidak berada di wilayah administratif kota/kabupaten yang dikenali.',
             ]);
         }
 
-        if ($profile->region === null || $profile->region === '') {
-            $profile->region = $region['id'];
-            $profile->save();
-        }
+        $profile->region = $region['id'];
+        $profile->save();
 
+        // Kept as history only; access to voting/submitting uses the current
+        // active region above, not the visit list.
         $visit = ProfileVisit::where('profile_id', $profile->id)
             ->where('region', $region['id'])
             ->first();
@@ -49,39 +67,23 @@ class RegionController extends Controller
             ]);
         }
 
-        return response()->json([
-            'region' => $region,
-            'message' => 'Wilayahmu terdeteksi: '.$region['label'].'.',
-        ]);
-    }
+        $boundary = null;
 
-    /**
-     * @return array{id: string, label: string}|null
-     */
-    private function resolveRegion(float $latitude, float $longitude): ?array
-    {
-        foreach (config('needs.regions') as $region) {
-            $bounds = $region['bounds'] ?? null;
-
-            if (! is_array($bounds)) {
-                continue;
-            }
-
-            if ($latitude < (float) $bounds['south'] || $latitude > (float) $bounds['north']) {
-                continue;
-            }
-
-            if ($longitude < (float) $bounds['west'] || $longitude > (float) $bounds['east']) {
-                continue;
-            }
-
-            return [
-                'id' => (string) $region['id'],
-                'label' => (string) $region['label'],
-            ];
+        try {
+            $boundary = $directory->geometry($region['id']);
+        } catch (RegionLookupException) {
+            // The area is still active; the server will retry the boundary on
+            // submission and fail closed if it is still unavailable.
         }
 
-        return null;
+        return response()->json([
+            'region' => [
+                'id' => $region['id'],
+                'label' => $region['label'],
+                'boundary' => $boundary,
+            ],
+            'message' => 'Wilayahmu terdeteksi: '.$region['label'].'.',
+        ]);
     }
 
     private function profileFor(string $email, string $name): Profile

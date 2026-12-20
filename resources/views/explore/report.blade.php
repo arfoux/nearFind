@@ -81,7 +81,7 @@
                             <a href="{{ url('/') }}?need={{ $need['id'] }}" data-app-link class="min-w-0 flex-1 group">
                                 <span class="block truncate text-[12.5px] font-semibold text-ink transition group-hover:text-brand-200">{{ $need['title'] }}</span>
                                 <span class="mt-0.5 block truncate text-[10.5px] font-medium text-muted">
-                                    {{ $need['location'] }} • {{ str_replace('.', ',', (string) $need['distance_km']) }} km
+                                    {{ $need['location'] }} • <span data-need-distance data-need-lat="{{ $need['latitude'] }}" data-need-lng="{{ $need['longitude'] }}">{{ str_replace('.', ',', (string) $need['distance_km']) }} km</span>
                                 </span>
                             </a>
 

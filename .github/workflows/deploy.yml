@@ -98,6 +98,7 @@ jobs:
           D1_NAME="$(node -e "const s=require('fs').readFileSync('wrangler.jsonc','utf8').replace(/^\s*\/\/.*$/mg,'');process.stdout.write(JSON.parse(s).d1_databases[0].database_name)")"
           npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_11_17_create_locations.sql"
           npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_12_19_region_scope.sql"
+          npx wrangler d1 execute "$D1_NAME" --remote --yes --file="${{ github.workspace }}/database/d1/2026_12_20_create_regions.sql"
 
       # No composer install: `deploy` provisions a composer-free vendor tree
       # from composer.lock (vendor-lite) — the same path the tool's e2e job

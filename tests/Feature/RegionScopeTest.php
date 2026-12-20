@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Profile;
+use App\Models\Region;
 use App\Support\Seal\Sealer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
@@ -36,6 +37,8 @@ class RegionScopeTest extends TestCase
             'seal.auth.name' => self::NAME,
             'seal.auth.password_hash' => Hash::make('nearfind'),
         ]);
+
+        $this->fakeNominatim();
     }
 
     public function test_authenticated_warga_gets_a_region_from_bandung_coordinates(): void
@@ -47,7 +50,8 @@ class RegionScopeTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('region.id', 'kota-bandung')
-            ->assertJsonPath('region.label', 'Kota Bandung');
+            ->assertJsonPath('region.label', 'Kota Bandung')
+            ->assertJsonPath('region.boundary.type', 'Polygon');
 
         $profile = Profile::where('email', self::EMAIL)->firstOrFail();
 
@@ -56,16 +60,79 @@ class RegionScopeTest extends TestCase
             'profile_id' => $profile->id,
             'region' => 'kota-bandung',
         ]);
+
+        // The boundary is fetched lazily and cached on the region row.
+        $region = Region::where('id', 'kota-bandung')->firstOrFail();
+        $this->assertNotNull($region->boundary);
+        $this->assertSame('Polygon', json_decode($region->boundary, true)['type']);
     }
 
-    public function test_first_region_stays_home_and_a_later_region_is_recorded_as_a_visit(): void
+    public function test_each_city_resolves_from_its_own_coordinates(): void
+    {
+        $cases = [
+            ['-6.9904', '110.4229', 'kota-semarang', 'Kota Semarang'],
+            ['-6.8694', '109.1402', 'kota-tegal', 'Kota Tegal'],
+            ['-6.2088', '106.8456', 'jakarta-selatan', 'Jakarta Selatan'],
+            ['-6.8722', '107.5425', 'kota-cimahi', 'Kota Cimahi'],
+            ['-6.8905', '107.5944', 'kota-bandung', 'Kota Bandung'],
+        ];
+
+        foreach ($cases as [$latitude, $longitude, $id, $label]) {
+            $this->asWarga()
+                ->postJson(route('region.store'), [
+                    'latitude' => $latitude,
+                    'longitude' => $longitude,
+                ])
+                ->assertOk()
+                ->assertJsonPath('region.id', $id)
+                ->assertJsonPath('region.label', $label);
+
+            $this->assertSame($id, Profile::where('email', self::EMAIL)->firstOrFail()->region);
+        }
+    }
+
+    public function test_moving_updates_the_active_region_while_visits_stay_as_history(): void
+    {
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.9904',
+                'longitude' => '110.4229',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-semarang');
+
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.8694',
+                'longitude' => '109.1402',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-tegal')
+            ->assertJsonPath('region.label', 'Kota Tegal');
+
+        $profile = Profile::where('email', self::EMAIL)->firstOrFail();
+
+        $this->assertSame('kota-tegal', $profile->region);
+        $this->assertDatabaseHas('profile_visits', [
+            'profile_id' => $profile->id,
+            'region' => 'kota-semarang',
+        ]);
+        $this->assertDatabaseHas('profile_visits', [
+            'profile_id' => $profile->id,
+            'region' => 'kota-tegal',
+        ]);
+        $this->assertDatabaseCount('profile_visits', 2);
+    }
+
+    public function test_bandung_to_cimahi_updates_the_active_region(): void
     {
         $this->asWarga()
             ->postJson(route('region.store'), [
                 'latitude' => '-6.8905',
                 'longitude' => '107.5944',
             ])
-            ->assertOk();
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-bandung');
 
         $this->asWarga()
             ->postJson(route('region.store'), [
@@ -73,32 +140,61 @@ class RegionScopeTest extends TestCase
                 'longitude' => '107.5425',
             ])
             ->assertOk()
-            ->assertJsonPath('region.id', 'kota-cimahi');
+            ->assertJsonPath('region.id', 'kota-cimahi')
+            ->assertJsonPath('region.label', 'Kota Cimahi');
 
         $profile = Profile::where('email', self::EMAIL)->firstOrFail();
 
-        $this->assertSame('kota-bandung', $profile->region);
-        $this->assertDatabaseHas('profile_visits', [
-            'profile_id' => $profile->id,
-            'region' => 'kota-cimahi',
-        ]);
+        $this->assertSame('kota-cimahi', $profile->region);
         $this->assertDatabaseCount('profile_visits', 2);
     }
 
-    public function test_coordinates_outside_the_service_area_do_not_set_a_region(): void
+    public function test_coordinates_outside_any_administrative_city_clear_the_active_region(): void
     {
         $this->asWarga()
             ->postJson(route('region.store'), [
-                'latitude' => '-6.2088',
-                'longitude' => '106.8456',
+                'latitude' => '-6.9904',
+                'longitude' => '110.4229',
             ])
             ->assertOk()
-            ->assertJsonPath('region', null);
+            ->assertJsonPath('region.id', 'kota-semarang');
+
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-2',
+                'longitude' => '110',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region', null)
+            ->assertJsonPath('message', 'Lokasimu tidak berada di wilayah administratif kota/kabupaten yang dikenali.');
 
         $profile = Profile::where('email', self::EMAIL)->firstOrFail();
 
         $this->assertNull($profile->region);
-        $this->assertDatabaseCount('profile_visits', 0);
+        $this->assertDatabaseCount('profile_visits', 1);
+    }
+
+    public function test_geocoder_failure_returns_a_safe_error_and_keeps_the_active_region(): void
+    {
+        $profile = Profile::create([
+            'email' => self::EMAIL,
+            'name' => self::NAME,
+            'username' => 'warga_uji',
+            'region' => 'kota-semarang',
+        ]);
+
+        $this->nominatimUnavailable = true;
+
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.8905',
+                'longitude' => '107.5944',
+            ])
+            ->assertStatus(503)
+            ->assertJsonPath('region', null)
+            ->assertJsonPath('message', 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.');
+
+        $this->assertSame('kota-semarang', $profile->fresh()->region);
     }
 
     public function test_guest_cannot_record_a_region(): void
@@ -130,7 +226,8 @@ class RegionScopeTest extends TestCase
                 'longitude' => '107.5944',
             ])
             ->assertOk()
-            ->assertJsonPath('region.id', 'kota-bandung');
+            ->assertJsonPath('region.id', 'kota-bandung')
+            ->assertJsonPath('region.boundary.type', 'Polygon');
     }
 
     private function asWarga(): static

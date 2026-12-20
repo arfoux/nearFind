@@ -1,7 +1,8 @@
 // `POST /needs/{id}/support` dan `POST /edge/needs/{id}/support`:
 // NeedController::support() untuk worker. Dukungan "Saya juga butuh" hanya
-// diterima bila wilayah kebutuhan termasuk wilayah rumah atau riwayat
-// kunjungan pengguna. Dukungan berulang idempoten.
+// diterima bila wilayah aktif pengguna (`profiles.region`, hasil /region
+// terakhir) sama dengan wilayah kebutuhan. Riwayat kunjungan tidak memberi
+// akses. Dukungan berulang idempoten.
 
 import { authenticatedEmail, findProfileByEmail, sqlTimestamp, str } from './_lib.mjs';
 import { regionById, resolveRegion } from './_regions.mjs';
@@ -21,35 +22,23 @@ function primaryParam(ctx) {
   return match ? decodeURIComponent(match[1]) : '';
 }
 
-function needRegion(need, env) {
-  const stored = str(need.region);
+async function needRegion(db, need, env) {
+  const stored = str(need.region).trim();
+
   if (stored !== '') {
-    const resolved = regionById(stored, env);
-    if (resolved) return resolved;
+    const resolved = await regionById(db, stored);
+    if (resolved) return { id: resolved.id, label: resolved.label };
   }
+
   if (need.latitude !== null && need.latitude !== undefined && need.longitude !== null && need.longitude !== undefined) {
-    return resolveRegion(Number(need.latitude), Number(need.longitude), env);
-  }
-  return null;
-}
-
-async function accessibleRegionIds(db, profile) {
-  const ids = [];
-  const home = str(profile.region);
-  if (home !== '') ids.push(home);
-
-  try {
-    const result = await db.prepare('select region from profile_visits where profile_id = ? limit 50').bind(profile.id).all();
-    const rows = Array.isArray(result) ? result : result && Array.isArray(result.results) ? result.results : [];
-    for (const row of rows) {
-      const id = str(row.region);
-      if (id !== '' && !ids.includes(id)) ids.push(id);
+    const resolved = await resolveRegion(db, Number(need.latitude), Number(need.longitude), env);
+    if (resolved) {
+      await db.prepare('update needs set region = ?, updated_at = ? where id = ?').bind(resolved.id, sqlTimestamp(), need.id).run();
+      return resolved;
     }
-  } catch {
-    // Tabel kunjungan belum ada: wilayah rumah tetap menjadi dasar.
   }
 
-  return ids;
+  return null;
 }
 
 export default async function handle(ctx, env) {
@@ -70,31 +59,33 @@ export default async function handle(ctx, env) {
   const need = await db.prepare('select * from needs where id = ? limit 1').bind(id).first();
   if (!need) return jsonResponse(404, { message: 'Kebutuhan tidak ditemukan.' });
 
-  const targetRegion = needRegion(need, env);
+  let targetRegion;
+
+  try {
+    targetRegion = await needRegion(db, need, env);
+  } catch {
+    return jsonResponse(503, { message: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.' });
+  }
+
   if (!targetRegion) {
     return jsonResponse(422, { message: 'Lokasi kebutuhan ini belum jelas sehingga belum bisa didukung.' });
   }
 
   const profile = await findProfileByEmail(db, email);
-  if (!profile) {
+  const activeRegionId = str(profile && profile.region).trim();
+
+  if (!profile || activeRegionId === '') {
     return jsonResponse(422, {
       message: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser agar nearFind bisa memastikan kamu berada di wilayah yang sama.',
     });
   }
 
-  const accessible = await accessibleRegionIds(db, profile);
-  if (accessible.length === 0) {
-    return jsonResponse(422, {
-      message: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser agar nearFind bisa memastikan kamu berada di wilayah yang sama.',
-    });
-  }
-
-  if (!accessible.includes(targetRegion.id)) {
+  if (activeRegionId !== targetRegion.id) {
     return jsonResponse(422, {
       message:
         'Kamu berada di luar wilayah ' +
         targetRegion.label +
-        '. Dukungan hanya bisa diberikan oleh warga atau pengunjung di wilayah tersebut.',
+        '. Dukungan hanya bisa diberikan oleh warga yang sedang berada di wilayah tersebut.',
     });
   }
 
