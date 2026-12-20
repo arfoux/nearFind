@@ -39,6 +39,9 @@ class NeedSupportTest extends TestCase
             'seal.auth.name' => self::NAME,
             'seal.auth.password_hash' => Hash::make('nearfind'),
         ]);
+
+        $this->fakeNominatim();
+        $this->seedTestRegions();
     }
 
     public function test_local_warga_can_support_a_need_in_their_region(): void
@@ -119,7 +122,7 @@ class NeedSupportTest extends TestCase
         $this->assertDatabaseCount('need_supports', 0);
     }
 
-    public function test_a_recorded_visit_allows_supporting_a_need_there(): void
+    public function test_a_recorded_visit_does_not_allow_supporting_a_need_in_that_region(): void
     {
         $profile = $this->profile(['region' => 'kota-bandung']);
         ProfileVisit::create([
@@ -133,10 +136,120 @@ class NeedSupportTest extends TestCase
             'longitude' => 107.5425,
         ]);
 
+        $response = $this->asWarga()->postJson(route('needs.support', $need->id));
+
+        $response->assertStatus(422);
+        $this->assertStringContainsString('di luar wilayah Kota Cimahi', (string) $response->json('message'));
+        $this->assertDatabaseMissing('need_supports', [
+            'need_id' => $need->id,
+            'profile_id' => $profile->id,
+        ]);
+        $this->assertSame(0, (int) $need->fresh()->supporters);
+    }
+
+    public function test_switching_active_region_changes_which_needs_can_be_supported(): void
+    {
+        $profile = $this->profile(['region' => 'kota-semarang']);
+        $semarangNeed = $this->need([
+            'title' => 'Kebutuhan Semarang',
+            'region' => 'kota-semarang',
+            'latitude' => -6.9904,
+            'longitude' => 110.4229,
+        ]);
+
         $this->asWarga()
-            ->postJson(route('needs.support', $need->id))
+            ->postJson(route('needs.support', $semarangNeed->id))
             ->assertOk()
             ->assertJsonPath('supported', true);
+
+        $this->asWarga()
+            ->postJson(route('region.store'), [
+                'latitude' => '-6.8694',
+                'longitude' => '109.1402',
+            ])
+            ->assertOk()
+            ->assertJsonPath('region.id', 'kota-tegal');
+
+        $this->assertSame('kota-tegal', $profile->fresh()->region);
+
+        $tegalNeed = $this->need([
+            'title' => 'Kebutuhan Tegal',
+            'region' => 'kota-tegal',
+            'latitude' => -6.8694,
+            'longitude' => 109.1402,
+        ]);
+
+        $this->asWarga()
+            ->postJson(route('needs.support', $tegalNeed->id))
+            ->assertOk()
+            ->assertJsonPath('supported', true);
+
+        $otherSemarang = $this->need([
+            'title' => 'Kebutuhan Semarang Lain',
+            'region' => 'kota-semarang',
+            'latitude' => -6.9904,
+            'longitude' => 110.4229,
+        ]);
+
+        $response = $this->asWarga()->postJson(route('needs.support', $otherSemarang->id));
+
+        $response->assertStatus(422);
+        $this->assertStringContainsString('di luar wilayah Kota Semarang', (string) $response->json('message'));
+        $this->assertDatabaseMissing('need_supports', [
+            'need_id' => $otherSemarang->id,
+            'profile_id' => $profile->id,
+        ]);
+    }
+
+    public function test_a_jakarta_warga_can_support_in_jakarta_selatan_only(): void
+    {
+        $profile = $this->profile(['region' => 'jakarta-selatan']);
+        $jakartaNeed = $this->need([
+            'title' => 'Kebutuhan Jakarta',
+            'region' => 'jakarta-selatan',
+            'latitude' => -6.2088,
+            'longitude' => 106.8456,
+        ]);
+        $bandungNeed = $this->need([
+            'title' => 'Kebutuhan Bandung',
+            'region' => 'kota-bandung',
+            'latitude' => -6.8905,
+            'longitude' => 107.5944,
+        ]);
+
+        $this->asWarga()
+            ->postJson(route('needs.support', $jakartaNeed->id))
+            ->assertOk()
+            ->assertJsonPath('supported', true);
+
+        $response = $this->asWarga()->postJson(route('needs.support', $bandungNeed->id));
+
+        $response->assertStatus(422);
+        $this->assertStringContainsString('di luar wilayah Kota Bandung', (string) $response->json('message'));
+        $this->assertDatabaseMissing('need_supports', [
+            'need_id' => $bandungNeed->id,
+            'profile_id' => $profile->id,
+        ]);
+    }
+
+    public function test_a_failed_lookup_for_a_legacy_need_returns_503_without_a_support(): void
+    {
+        $this->profile(['region' => 'kota-bandung']);
+        $need = $this->need([
+            'region' => null,
+            'latitude' => -6.8905,
+            'longitude' => 107.5944,
+        ]);
+
+        $this->nominatimUnavailable = true;
+
+        $this->asWarga()
+            ->postJson(route('needs.support', $need->id))
+            ->assertStatus(503)
+            ->assertJsonPath('message', 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.');
+
+        $this->assertDatabaseCount('need_supports', 0);
+        $this->assertNull($need->fresh()->region);
     }
 
     public function test_need_without_a_stored_region_uses_its_coordinates(): void
@@ -152,6 +265,25 @@ class NeedSupportTest extends TestCase
             ->postJson(route('needs.support', $need->id))
             ->assertOk()
             ->assertJsonPath('supporters', 1);
+
+        $this->assertSame('kota-bandung', $need->fresh()->region);
+    }
+
+    public function test_legacy_semarang_need_resolves_from_its_coordinates_for_support(): void
+    {
+        $this->profile(['region' => 'kota-semarang']);
+        $need = $this->need([
+            'region' => null,
+            'latitude' => -6.9904,
+            'longitude' => 110.4229,
+        ]);
+
+        $this->asWarga()
+            ->postJson(route('needs.support', $need->id))
+            ->assertOk()
+            ->assertJsonPath('supported', true);
+
+        $this->assertSame('kota-semarang', $need->fresh()->region);
     }
 
     public function test_guest_cannot_support_a_need(): void

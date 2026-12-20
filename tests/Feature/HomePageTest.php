@@ -150,6 +150,7 @@ class HomePageTest extends TestCase
         $explore->assertSee('Jasa Laundry Kiloan');
         $explore->assertSee('data-needs-list', false);
         $explore->assertSee('data-list-search', false);
+        $explore->assertSee('data-need-distance', false);
         $explore->assertSee(route('needs.index'), false);
         $explore->assertSee(route('needs.report'), false);
 
@@ -160,6 +161,7 @@ class HomePageTest extends TestCase
         $report->assertSee('Per kategori');
         $report->assertSee('Paling didukung');
         $report->assertSee('Peluang usaha');
+        $report->assertSee('data-need-distance', false);
         $report->assertSee(route('needs.report'), false);
     }
 

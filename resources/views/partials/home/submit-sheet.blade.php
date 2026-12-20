@@ -126,7 +126,7 @@
                     data-point-picker
                     class="relative mt-1.5 h-[176px] overflow-hidden rounded-xl bg-canvas ring-1 ring-white/10 transition focus-within:ring-2 focus-within:ring-brand-500/40"
                 >
-                    <div data-point-canvas class="absolute inset-0 h-full w-full"></div>
+                    <div data-point-canvas class="absolute inset-0 z-0 h-full w-full"></div>
 
                     {{-- Bottom, not top: the pin hangs from the centre upwards and a
                          top banner sat right on top of it. --}}
@@ -242,7 +242,7 @@
                 @include('partials.icon', ['name' => 'info', 'class' => 'mt-0.5 size-4 shrink-0 text-brand-300'])
 
                 <p class="text-[10.5px] leading-relaxed text-muted">
-                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu. Titik lokasi harus berada di wilayahmu atau wilayah yang sedang kamu kunjungi.
+                    Kebutuhan tersimpan di database dan langsung muncul di Jelajahi serta Laporan milikmu. Titik lokasi harus berada di dalam batas wilayah administratif kota/kabupaten tempatmu berada.
                 </p>
             </div>
 

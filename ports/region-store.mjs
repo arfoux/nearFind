@@ -1,10 +1,12 @@
 // `POST /region` dan `POST /edge/region`: RegionController::store() untuk
-// worker. Mengikat akun yang login ke wilayah geofence dari koordinat browser;
-// wilayah pertama menjadi wilayah rumah (`profiles.region`) dan setiap wilayah
-// yang terdeteksi dicatat di `profile_visits` untuk riwayat kunjungan.
+// worker. Mengikat akun yang login ke wilayah administratif kota/kabupaten
+// dari koordinat GPS browser (reverse geocoding OSM/Nominatim). Wilayah aktif
+// (`profiles.region`) diperbarui setiap lookup sukses sehingga pindah lokasi
+// (mis. Semarang -> Tegal) mengganti wilayah aktif; setiap wilayah yang pernah
+// terdeteksi tetap dicatat di `profile_visits` sebagai riwayat saja.
 
-import { findProfileByEmail, input, normalizeEmail, sqlTimestamp, str, usernameTaken } from './_lib.mjs';
-import { resolveRegion } from './_regions.mjs';
+import { authenticatedUser, findProfileByEmail, input, normalizeEmail, sqlTimestamp, str, usernameTaken } from './_lib.mjs';
+import { regionGeometry, resolveRegion } from './_regions.mjs';
 
 const MESSAGES = {
   'latitude.required': 'Lokasi tidak terbaca.',
@@ -63,8 +65,9 @@ export default async function handle(ctx, env) {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  const email = normalizeEmail(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
-  if (email === '') return jsonResponse(401, { message: 'Masuk untuk mencatat wilayahmu.' });
+  const user = await authenticatedUser(ctx);
+  if (!user) return jsonResponse(401, { message: 'Masuk untuk mencatat wilayahmu.' });
+  const email = user.email;
 
   const body = input(ctx);
   const checked = validate(body);
@@ -77,7 +80,7 @@ export default async function handle(ctx, env) {
 
   let profile = await findProfileByEmail(db, email);
   if (!profile) {
-    const name = str(ctx.session.get('seal_name')) || 'Warga nearFind';
+    const name = str(user.name) || 'Warga nearFind';
     const username = await uniqueUsername(db, email);
     const now = sqlTimestamp();
 
@@ -91,20 +94,30 @@ export default async function handle(ctx, env) {
 
   if (!profile) return jsonResponse(503, { message: 'Profil tidak dapat dibuat.' });
 
-  const region = resolveRegion(checked.latitude, checked.longitude, env);
-  if (!region) {
-    return jsonResponse(200, {
+  let region = null;
+
+  try {
+    region = await resolveRegion(db, checked.latitude, checked.longitude, env);
+  } catch {
+    // Geocoder failure must not erase the stored active region.
+    return jsonResponse(503, {
       region: null,
-      message: 'Lokasimu berada di luar wilayah layanan nearFind.',
+      message: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.',
     });
   }
 
   const now = sqlTimestamp();
-  const home = str(profile.region);
 
-  if (home === '') {
-    await db.prepare('update profiles set region = ?, updated_at = ? where id = ?').bind(region.id, now, profile.id).run();
+  if (!region) {
+    await db.prepare('update profiles set region = null, updated_at = ? where id = ?').bind(now, profile.id).run();
+
+    return jsonResponse(200, {
+      region: null,
+      message: 'Lokasimu tidak berada di wilayah administratif kota/kabupaten yang dikenali.',
+    });
   }
+
+  await db.prepare('update profiles set region = ?, updated_at = ? where id = ?').bind(region.id, now, profile.id).run();
 
   const existing = await db
     .prepare('select id from profile_visits where profile_id = ? and region = ? limit 1')
@@ -118,8 +131,20 @@ export default async function handle(ctx, env) {
       .run();
   }
 
+  let boundary = null;
+
+  try {
+    boundary = await regionGeometry(db, region.id, env);
+  } catch {
+    // The area is still active; the boundary is retried on submission.
+  }
+
   return jsonResponse(200, {
-    region,
+    region: {
+      id: region.id,
+      label: region.label,
+      boundary,
+    },
     message: 'Wilayahmu terdeteksi: ' + region.label + '.',
   });
 }

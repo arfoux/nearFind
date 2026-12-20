@@ -7,11 +7,11 @@
 // `POST /needs`; both paths are validated with the same rules.
 //
 // The row is the first thing an unauthenticated visitor must not create: with
-// no session the port answers 302 to /auth and writes nothing.
+// no signed-in warga the port answers 302 to /auth and writes nothing.
 
 import bcrypt from 'bcryptjs';
-import { findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
-import { resolveRegion } from './_regions.mjs';
+import { authenticatedUser, findProfileByEmail, input, normalizeEmail, redirect, redirectBack, str } from './_lib.mjs';
+import { regionById, regionContains } from './_regions.mjs';
 
 const MESSAGES = {
   'title.required': 'Ceritakan kebutuhan yang ingin diajukan.',
@@ -110,35 +110,16 @@ async function usernameTaken(db, username) {
   }
 }
 
-/** Region ids the profile may contribute in: home region + recorded visits. */
-async function accessibleRegionIds(db, profile) {
-  const ids = [];
-  const home = str(profile && profile.region);
-  if (home !== '') ids.push(home);
-
-  try {
-    const result = await db.prepare('select region from profile_visits where profile_id = ? limit 50').bind(profile.id).all();
-    const rows = Array.isArray(result) ? result : result && Array.isArray(result.results) ? result.results : [];
-    for (const row of rows) {
-      const id = str(row.region);
-      if (id !== '' && !ids.includes(id)) ids.push(id);
-    }
-  } catch {
-    // Tabel kunjungan belum ada: wilayah rumah tetap menjadi dasar.
-  }
-
-  return ids;
-}
-
 export default async function handle(ctx, env) {
   const verb = String(ctx.method || '').toUpperCase();
   if (verb !== 'POST') {
     return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'Method Not Allowed' };
   }
 
-  // No session: the browser goes to the sign-in page and nothing is written.
-  const email = str(ctx.session && typeof ctx.session.get === 'function' ? ctx.session.get('seal_email') : '');
-  if (email === '') return redirect('/auth');
+  // No signed-in warga: the browser goes to the sign-in page and nothing is written.
+  const user = await authenticatedUser(ctx);
+  if (!user) return redirect('/auth');
+  const email = user.email;
 
   const body = input(ctx);
   const errors = validate(body, env);
@@ -149,7 +130,7 @@ export default async function handle(ctx, env) {
 
   let profile = await findProfileByEmail(db, email);
   if (!profile) {
-    const name = str(ctx.session.get('seal_name')) || 'Warga nearFind';
+    const name = str(user.name) || 'Warga nearFind';
     const username = await uniqueUsername(db, email);
     // Only the sealed deployment credential signs in, so a lazy row keeps an
     // unusable hash (`!` never verifies); it exists to own the need, not login.
@@ -171,27 +152,44 @@ export default async function handle(ctx, env) {
 
   const latitude = Number.parseFloat(str(body.latitude));
   const longitude = Number.parseFloat(str(body.longitude));
-  const region = resolveRegion(latitude, longitude, env);
+  const activeRegionId = str(profile.region).trim();
 
-  if (!region) {
-    return redirectBack(ctx, {
-      region: 'Titik lokasi berada di luar wilayah layanan nearFind. Pilih titik di wilayah yang terdaftar.',
-    });
-  }
-
-  const accessible = await accessibleRegionIds(db, profile);
-  if (accessible.length === 0) {
+  if (activeRegionId === '') {
     return redirectBack(ctx, {
       region: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
     });
   }
 
-  if (!accessible.includes(region.id)) {
+  let activeRegion;
+
+  try {
+    activeRegion = await regionById(db, activeRegionId);
+  } catch {
+    return redirectBack(ctx, { region: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.' });
+  }
+
+  if (!activeRegion) {
+    return redirectBack(ctx, {
+      region: 'Wilayahmu belum terdeteksi. Izinkan akses lokasi di browser, lalu coba lagi.',
+    });
+  }
+
+  let insideActiveRegion;
+
+  try {
+    insideActiveRegion = await regionContains(db, activeRegion.id, latitude, longitude, env);
+  } catch {
+    return redirectBack(ctx, { region: 'Layanan wilayah sedang tidak tersedia. Coba lagi sebentar.' });
+  }
+
+  if (!insideActiveRegion) {
     return redirectBack(ctx, {
       region:
-        'Titik kebutuhan berada di ' +
-        region.label +
-        ', di luar wilayahmu. Kamu hanya bisa mengajukan kebutuhan di wilayahmu sendiri.',
+        'Titik kebutuhan berada di luar wilayah ' +
+        activeRegion.label +
+        '. Kamu hanya bisa mengajukan kebutuhan di wilayah ' +
+        activeRegion.label +
+        '.',
     });
   }
 
@@ -207,7 +205,7 @@ export default async function handle(ctx, env) {
         'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)'
     )
     .bind(profile.id, title, title, str(body.category), location || null, description || null, area || null,
-      latitude, longitude, region.id, 'aktif', now, now)
+      latitude, longitude, activeRegion.id, 'aktif', now, now)
     .run();
 
   // Back to the map on the new pin, same as the compiled controller.

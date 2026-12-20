@@ -91,7 +91,7 @@
                                 <p class="mt-0.5 flex items-center gap-1.5 text-[11px] font-medium text-muted">
                                     @include('partials.icon', ['name' => 'pin', 'class' => 'size-3.5 shrink-0 text-brand-300'])
                                     <span class="truncate">
-                                        {{ $need['location'] }} <span class="text-brand-200">• {{ str_replace('.', ',', (string) $need['distance_km']) }} km</span>
+                                        {{ $need['location'] }} <span class="text-brand-200">• <span data-need-distance data-need-lat="{{ $need['latitude'] }}" data-need-lng="{{ $need['longitude'] }}">{{ str_replace('.', ',', (string) $need['distance_km']) }} km</span></span>
                                     </span>
                                 </p>
                             </div>
