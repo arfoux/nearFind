@@ -16,7 +16,7 @@
         "wrangler": "4.171.0"
     },
     "optionalDependencies": {
-        "@laravel/multiplex": "^0.4.1"
+        "@laravel/multiplex": "^0.4.6"
     },
     "dependencies": {
         "leaflet": "^1.9.4"
